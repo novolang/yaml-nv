@@ -29,6 +29,7 @@ use std.bytes
 use yamlsafe
 use yamlerror
 use yamlparse
+use yamlnode
 
 // A YAML reader between chunks.
 //
@@ -124,8 +125,8 @@ pub fn reader(p: YamlLimits) -> YamlReader
 // ```
 pub fn feed(r: YamlReader, chunk: Bytes) -> (YamlReader, [YamlValue])
     var m = machine(r)
-    feed_bytes(m, bytes.to_byte_list(chunk))
-    probe(m)
+    feed_bytes(var m, bytes.to_byte_list(chunk))
+    probe(var m)
     (reader_of(m), m.docs[:])
 
 // `feed` for a caller who has a `Str`.
@@ -145,8 +146,8 @@ pub fn feed(r: YamlReader, chunk: Bytes) -> (YamlReader, [YamlValue])
 // ```
 pub fn feed_str(r: YamlReader, chunk: Str) -> (YamlReader, [YamlValue])
     var m = machine(r)
-    feed_text(m, chunk)
-    probe(m)
+    feed_text(var m, chunk)
+    probe(var m)
     (reader_of(m), m.docs[:])
 
 // End of stream: the last document, if it was not terminated, and the
@@ -175,7 +176,7 @@ pub fn feed_str(r: YamlReader, chunk: Str) -> (YamlReader, [YamlValue])
 // ```
 pub fn finish(r: YamlReader) -> Result<[YamlValue], YamlError>
     var m = machine(r)
-    end_of_stream(m)
+    end_of_stream(var m)
     if let Some(e) = m.failure
         return Err(e)
     Ok(m.docs[:])
@@ -222,8 +223,8 @@ pub fn error(r: YamlReader) -> ?YamlError
 // ```
 pub fn parse(text: Str, p: YamlLimits) -> Result<YamlValue, YamlError>
     var m = machine(reader(p))
-    feed_text(m, text)
-    end_of_stream(m)
+    feed_text(var m, text)
+    end_of_stream(var m)
     if let Some(e) = m.failure
         return Err(e)
     if list.len(m.docs) > 1
@@ -249,8 +250,8 @@ pub fn parse(text: Str, p: YamlLimits) -> Result<YamlValue, YamlError>
 // ```
 pub fn parse_stream(text: Str, p: YamlLimits) -> Result<[YamlValue], YamlError>
     var m = machine(reader(p))
-    feed_text(m, text)
-    end_of_stream(m)
+    feed_text(var m, text)
+    end_of_stream(var m)
     if let Some(e) = m.failure
         return Err(e)
     Ok(m.docs[:])
@@ -272,8 +273,8 @@ pub fn parse_stream(text: Str, p: YamlLimits) -> Result<[YamlValue], YamlError>
 // ```
 pub fn parse_bytes(input: Bytes, p: YamlLimits) -> Result<[YamlValue], YamlError>
     var m = machine(reader(p))
-    feed_bytes(m, bytes.to_byte_list(input))
-    end_of_stream(m)
+    feed_bytes(var m, bytes.to_byte_list(input))
+    end_of_stream(var m)
     if let Some(e) = m.failure
         return Err(e)
     Ok(m.docs[:])
@@ -316,8 +317,8 @@ pub fn read_all<S: Read[e]>(src: S, p: YamlLimits) -> Result<[YamlValue], YamlEr
             Ok(chunk) =>
                 if bytes.len(chunk) == 0
                     break
-                feed_bytes(m, bytes.to_byte_list(chunk))
-    end_of_stream(m)
+                feed_bytes(var m, bytes.to_byte_list(chunk))
+    end_of_stream(var m)
     if let Some(e) = m.failure
         return Err(e)
     Ok(m.docs[:])
@@ -407,7 +408,7 @@ fn probe(var m: Machine)
         return
     let text = str.join(m.doc_lines, "\n") + "\n"
     var names: [Str] = []
-    match yamlparse.parse_doc(text, m.doc_line, handles(m), m.limits, m.marked, names)
+    match yamlparse.parse_doc(text, m.doc_line, handles(m), m.limits, m.marked, var names)
         Ok(_)  =>
             pass
         Err(e) =>
@@ -431,7 +432,7 @@ fn feed_bytes(var m: Machine, chunk: [u8])
     if bad >= 0
         m.failure = Some(byte_fault(m, body, bad))
         return
-    feed_text(m, bytes.to_str(bytes.from_byte_list(body)))
+    feed_text(var m, bytes.to_str(bytes.from_byte_list(body)))
 
 // How many bytes at the end of `bs` begin a UTF-8 sequence that is not
 // complete yet.
@@ -513,7 +514,7 @@ fn feed_text(var m: Machine, text: Str)
             var e = i
             if e > start and str.byte_at_or(data, e - 1, 0) == '\r'
                 e = e - 1
-            take_line(m, str.slice(data, start, e))
+            take_line(var m, str.slice(data, start, e))
             start = i + 1
             if m.failure != None
                 break
@@ -528,9 +529,9 @@ fn end_of_stream(var m: Machine)
     if m.partial != ""
         let last = m.partial
         m.partial = ""
-        take_line(m, last)
+        take_line(var m, last)
     if m.in_doc and m.failure == None
-        emit(m)
+        emit(var m)
     elif not m.in_doc and m.failure == None and list.len(m.directives) > 0
         // A directive belongs to the document after it, and there is
         // none (section 9.2).
@@ -550,7 +551,7 @@ fn blank_or_comment(line: Str) -> Bool
 fn take_line(var m: Machine, line: Str)
     if marker(line, "---")
         if m.in_doc
-            emit(m)
+            emit(var m)
         if m.failure == None
             m.in_doc = true
             m.marked = true
@@ -558,7 +559,7 @@ fn take_line(var m: Machine, line: Str)
             m.doc_lines = ["   " + str.slice(line, 3, str.len(line))]
     elif marker(line, "...")
         if m.in_doc
-            emit(m)
+            emit(var m)
         elif list.len(m.directives) > 0
             m.failure = Some(BadDirective(m.line, 1, m.directives[0]))
         let rest = str.slice(line, 3, str.len(line))
@@ -570,7 +571,7 @@ fn take_line(var m: Machine, line: Str)
     elif m.in_doc
         list.push(m.doc_lines, line)
     elif str.starts_with(line, "%")
-        directive(m, line)
+        directive(var m, line)
     elif not blank_or_comment(line)
         if list.len(m.directives) > 0
             m.failure = Some(BadDirective(m.line, 1, m.directives[0]))
@@ -637,7 +638,7 @@ fn handles(m: Machine) -> HashMap<Str, Str>
 fn emit(var m: Machine)
     let text = str.join(m.doc_lines, "\n") + "\n"
     var names: [Str] = []
-    match yamlparse.parse_doc(text, m.doc_line, handles(m), m.limits, m.marked, names)
+    match yamlparse.parse_doc(text, m.doc_line, handles(m), m.limits, m.marked, var names)
         Ok(v)  =>
             list.push(m.docs, v)
             list.push(m.starts, m.doc_line)

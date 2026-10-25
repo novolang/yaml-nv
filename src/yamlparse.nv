@@ -94,22 +94,22 @@ fn parse_doc(text: Str, first_line: Int, handles: HashMap<Str, Str>, limits: Yam
                      limits: limits, handles: handles, pos: 0, anchors: HashMap.new(),
                      sizes: HashMap.new(), uses: HashMap.new(), names: [], nodes: 0,
                      depth: 0, indent: -1, in_flow: 0 }
-    skip_to_content(p)!
+    skip_to_content(var p)!
     var v = YamlNull
     if p.pos < p.n
         if marked and line_index(p, p.pos) == 0
             let here = p.pos
-            props(p)!
+            props(var p)!
             if entry_at(p, p.pos) or key_at(p, p.pos) or at(p, p.pos) == '?' and is_blank(at(p, p.pos + 1))
                 let lc = line_col(p, p.pos)
                 return Err(UnexpectedMappingValue(lc.0, lc.1, "the `---` line"))
             p.pos = here
-        v = block_node(p, -1, ctx_top(), false)!
-        skip_to_content(p)!
+        v = block_node(var p, -1, ctx_top(), false)!
+        skip_to_content(var p)!
         if p.pos < p.n
             return Err(stray(p))
     else
-        count_node(p, p.pos)!
+        count_node(var p, p.pos)!
     list.append(names, p.names)
     Ok(v)
 
@@ -167,7 +167,7 @@ fn skip_space(var p: Parser)
 // Skip to the end of the line after a comment or whitespace.  Answers
 // false when something else is on the line.
 fn rest_is_empty(var p: Parser) -> Bool
-    skip_space(p)
+    skip_space(var p)
     if comment_at(p, p.pos)
         for _ in p.pos..p.n
             if is_break(at(p, p.pos))
@@ -180,7 +180,7 @@ fn rest_is_empty(var p: Parser) -> Bool
 // line with content is refused (section 6.1).
 fn skip_to_content(var p: Parser) -> Result<Bool, YamlError>
     loop
-        if not rest_is_empty(p)
+        if not rest_is_empty(var p)
             return Ok(true)
         if p.pos >= p.n
             return Ok(false)
@@ -194,7 +194,7 @@ fn skip_to_content(var p: Parser) -> Result<Bool, YamlError>
         // content rather than indenting it.
         if at(p, p.pos) == '\t' and p.pos == p.starts[line_index(p, p.pos)]
             let tab = p.pos
-            skip_space(p)
+            skip_space(var p)
             if not is_break(at(p, p.pos)) and not comment_at(p, p.pos)
                 let lc = line_col(p, tab)
                 return Err(TabInIndent(lc.0, lc.1))
@@ -206,7 +206,7 @@ fn stray(p: Parser) -> YamlError
 // ── Budgets ───────────────────────────────────────────────────────────
 
 fn count_node(var p: Parser, pos: Int) -> Result<Bool, YamlError>
-    add_nodes(p, pos, 1)
+    add_nodes(var p, pos, 1)
 
 fn add_nodes(var p: Parser, pos: Int, k: Int) -> Result<Bool, YamlError>
     p.nodes = p.nodes + k
@@ -258,7 +258,7 @@ fn props(var p: Parser) -> Result<Props, YamlError>
                 let lc = line_col(p, p.pos)
                 return Err(BadTag(lc.0, lc.1, "&"))
             p.pos = e
-            skip_space(p)
+            skip_space(var p)
         elif b == '!' and tag_at < 0
             tag_at = p.pos
             let e = tag_end(p, p.pos)
@@ -269,7 +269,7 @@ fn props(var p: Parser) -> Result<Props, YamlError>
                 let lc = line_col(p, tag_at)
                 return Err(BadTag(lc.0, lc.1, tag + str.from_byte(after)))
             check_tag(p, tag, tag_at)!
-            skip_space(p)
+            skip_space(var p)
         else
             break
     Ok(Props { anchor: anchor, tag: tag, tag_at: tag_at })
@@ -374,7 +374,7 @@ fn alias_node(var p: Parser) -> Result<YamlValue, YamlError>
     if used > p.limits.max_alias_uses
         return Err(AliasRepeatExceeded(lc.0, lc.1, name, p.limits.max_alias_uses))
     p.uses.set(name, used)
-    add_nodes(p, start, p.sizes.get(name) ?? 1)!
+    add_nodes(var p, start, p.sizes.get(name) ?? 1)!
     let v = p.anchors.get(name) ?? YamlNull
     Ok(v)
 
@@ -384,7 +384,7 @@ fn alias_node(var p: Parser) -> Result<YamlValue, YamlError>
 // to `n`.
 fn block_node(var p: Parser, n: Int, ctx: Int, same_line: Bool) -> Result<YamlValue, YamlError>
     let start = p.pos
-    var pr = props(p)!
+    var pr = props(var p)!
     var inline = same_line
     var moved = false
     // Properties may end a line and go on over the next ones, before
@@ -396,52 +396,52 @@ fn block_node(var p: Parser, n: Int, ctx: Int, same_line: Bool) -> Result<YamlVa
             if key_at(p, p.pos) and not moved
                 // Properties before an implicit key on the key's own
                 // line belong to the key (section 8.2.2).
-                return block_mapping(p, column(p, start), pr)
+                return block_mapping(var p, column(p, start), pr)
             break
         inline = false
         moved = true
-        let more = skip_to_content(p)!
+        let more = skip_to_content(var p)!
         let col = column(p, p.pos)
         let seq_here = col == n and compact_seq(ctx) and entry_at(p, p.pos)
         if not more or col <= n and not seq_here
-            count_node(p, start)!
+            count_node(var p, start)!
             let empty = scalar_value(p, "", true, pr)!
-            return Ok(anchored(p, empty, pr))
+            return Ok(anchored(var p, empty, pr))
         if key_at(p, p.pos)
             break
-        pr = more_props(p, pr)!
+        pr = more_props(var p, pr)!
     let col = column(p, p.pos)
     let c = at(p, p.pos)
     if entry_at(p, p.pos)
         if ctx == ctx_value() and inline or p.pos != start and not moved
             let lc = line_col(p, p.pos)
             return Err(UnexpectedSequenceEntry(lc.0, lc.1, "a mapping value on its key's line"))
-        let v = block_sequence(p, col)!
-        return Ok(anchored(p, collection_tag(p, v, pr)!, pr))
+        let v = block_sequence(var p, col)!
+        return Ok(anchored(var p, collection_tag(p, v, pr)!, pr))
     if c == '?' and is_blank(at(p, p.pos + 1)) or key_at(p, p.pos)
         if ctx == ctx_value() and inline
             let lc = line_col(p, p.pos)
             return Err(UnexpectedMappingValue(lc.0, lc.1, "a mapping value on its key's line"))
-        let v = block_mapping(p, col, no_props())!
-        return Ok(anchored(p, collection_tag(p, v, pr)!, pr))
+        let v = block_mapping(var p, col, no_props())!
+        return Ok(anchored(var p, collection_tag(p, v, pr)!, pr))
     if c == '|' or c == '>'
-        count_node(p, p.pos)!
-        let text = block_scalar(p, n)!
+        count_node(var p, p.pos)!
+        let text = block_scalar(var p, n)!
         let v = scalar_value(p, text, false, pr)!
-        return Ok(anchored(p, v, pr))
+        return Ok(anchored(var p, v, pr))
     if c == '*'
         if pr.anchor != "" or pr.tag != ""
             let lc = line_col(p, p.pos)
             return Err(BadTag(lc.0, lc.1, "*"))
-        return alias_node(p)
-    let v = flow_or_scalar(p, n, pr)!
-    Ok(anchored(p, v, pr))
+        return alias_node(var p)
+    let v = flow_or_scalar(var p, n, pr)!
+    Ok(anchored(var p, v, pr))
 
 // The properties a node's first line left out, read from the line its
 // content starts on.
 fn more_props(var p: Parser, pr: Props) -> Result<Props, YamlError>
     let at_line = p.pos
-    let more = props(p)!
+    let more = props(var p)!
     if pr.anchor != "" and more.anchor != ""
         let lc = line_col(p, at_line)
         return Err(BadTag(lc.0, lc.1, "&" + more.anchor))
@@ -458,13 +458,13 @@ fn flow_or_scalar(var p: Parser, n: Int, pr: Props) -> Result<YamlValue, YamlErr
     p.indent = n
     let c = at(p, p.pos)
     if c == '[' or c == '{'
-        let v = flow_collection(p)!
+        let v = flow_collection(var p)!
         return collection_tag(p, v, pr)
-    count_node(p, p.pos)!
+    count_node(var p, p.pos)!
     if c == '"' or c == '\''
-        let text = quoted(p)!
+        let text = quoted(var p)!
         return scalar_value(p, text, false, pr)
-    let text = plain(p, n, false)!
+    let text = plain(var p, n, false)!
     scalar_value(p, text, true, pr)
 
 // Whether `pos` is a block sequence entry: `-` followed by whitespace.
@@ -561,23 +561,23 @@ fn bracket_end_on_line(p: Parser, pos: Int) -> Int
 
 // A block sequence whose entries start at column `m` (section 8.2.1).
 fn block_sequence(var p: Parser, m: Int) -> Result<YamlValue, YamlError>
-    enter(p, p.pos)!
-    count_node(p, p.pos)!
+    enter(var p, p.pos)!
+    count_node(var p, p.pos)!
     var items: [YamlValue] = []
     for _ in 0..p.n + 1
         p.pos = p.pos + 1
-        no_tab_before_block(p)!
+        no_tab_before_block(var p)!
         var item = YamlNull
         if is_break(at(p, p.pos)) or comment_at(p, p.pos)
-            let more = skip_to_content(p)!
+            let more = skip_to_content(var p)!
             if more and column(p, p.pos) > m
-                item = block_node(p, m, ctx_entry(), false)!
+                item = block_node(var p, m, ctx_entry(), false)!
             else
-                count_node(p, p.pos)!
+                count_node(var p, p.pos)!
         else
-            item = block_node(p, m, ctx_entry(), true)!
+            item = block_node(var p, m, ctx_entry(), true)!
         list.push(items, item)
-        if not skip_to_content(p)!
+        if not skip_to_content(var p)!
             break
         let col = column(p, p.pos)
         if col < m
@@ -587,14 +587,14 @@ fn block_sequence(var p: Parser, m: Int) -> Result<YamlValue, YamlError>
             return Err(BadIndent(lc.0, lc.1, m + 1))
         if not entry_at(p, p.pos)
             break
-    leave(p)
+    leave(var p)
     Ok(YamlSeq(items))
 
 // A block mapping whose keys start at column `m` (section 8.2.2).
 // `first` holds the properties already read before the first key.
 fn block_mapping(var p: Parser, m: Int, first: Props) -> Result<YamlValue, YamlError>
-    enter(p, p.pos)!
-    count_node(p, p.pos)!
+    enter(var p, p.pos)!
+    count_node(var p, p.pos)!
     var pairs: [YamlPair] = []
     var key_lines: [Int] = []
     var pending = first
@@ -605,24 +605,24 @@ fn block_mapping(var p: Parser, m: Int, first: Props) -> Result<YamlValue, YamlE
         if at(p, p.pos) == '?' and is_blank(at(p, p.pos + 1)) and pending.tag_at < 0
                 and pending.anchor == ""
             p.pos = p.pos + 1
-            key = entry_value(p, m, ctx_key())!
-            if skip_to_content(p)! and column(p, p.pos) == m and at(p, p.pos) == ':'
+            key = entry_value(var p, m, ctx_key())!
+            if skip_to_content(var p)! and column(p, p.pos) == m and at(p, p.pos) == ':'
                     and is_blank(at(p, p.pos + 1))
                 p.pos = p.pos + 1
                 // After an explicit `:` the value may be a compact
                 // collection on the same line, as after a `-`.
-                value = entry_value(p, m, ctx_explicit())!
+                value = entry_value(var p, m, ctx_explicit())!
             else
-                count_node(p, p.pos)!
+                count_node(var p, p.pos)!
         else
-            key = implicit_key(p, m, pending)!
+            key = implicit_key(var p, m, pending)!
             p.pos = p.pos + 1
-            value = entry_value(p, m, ctx_value())!
+            value = entry_value(var p, m, ctx_value())!
         pending = no_props()
         check_key(p, key, key_pos, pairs, key_lines)!
         list.push(pairs, YamlPair { key: key, value: value })
         list.push(key_lines, line_col(p, key_pos).0)
-        if not skip_to_content(p)!
+        if not skip_to_content(var p)!
             break
         let col = column(p, p.pos)
         if col < m
@@ -636,7 +636,7 @@ fn block_mapping(var p: Parser, m: Int, first: Props) -> Result<YamlValue, YamlE
         if not key_at(p, p.pos) and not (at(p, p.pos) == '?' and is_blank(at(p, p.pos + 1)))
             let lc = line_col(p, p.pos)
             return Err(UnexpectedMappingValue(lc.0, lc.1, "a mapping without a key"))
-    leave(p)
+    leave(var p)
     Ok(YamlMap(pairs))
 
 // Skip the whitespace after an indicator, refusing a tab in it when a
@@ -661,21 +661,21 @@ fn no_tab_before_block(var p: Parser) -> Result<Bool, YamlError>
 // line, on the lines after it indented past `m`, or a sequence at `m`
 // itself when it is a mapping's value.
 fn entry_value(var p: Parser, m: Int, ctx: Int) -> Result<YamlValue, YamlError>
-    no_tab_before_block(p)!
+    no_tab_before_block(var p)!
     if is_break(at(p, p.pos)) or comment_at(p, p.pos)
-        let more = skip_to_content(p)!
+        let more = skip_to_content(var p)!
         let col = column(p, p.pos)
         if more and (col > m or col == m and compact_seq(ctx) and entry_at(p, p.pos))
-            return block_node(p, m, ctx, false)
-        count_node(p, p.pos)!
+            return block_node(var p, m, ctx, false)
+        count_node(var p, p.pos)!
         return Ok(YamlNull)
-    block_node(p, m, ctx, true)
+    block_node(var p, m, ctx, true)
 
 // An implicit key and its properties, left at its `:`.
 fn implicit_key(var p: Parser, m: Int, pending: Props) -> Result<YamlValue, YamlError>
     var pr = pending
     if pr.tag_at < 0 and pr.anchor == ""
-        pr = props(p)!
+        pr = props(var p)!
     let c = at(p, p.pos)
     p.indent = m
     var key = YamlNull
@@ -683,17 +683,17 @@ fn implicit_key(var p: Parser, m: Int, pending: Props) -> Result<YamlValue, Yaml
         if pr.anchor != "" or pr.tag != ""
             let lc = line_col(p, p.pos)
             return Err(BadTag(lc.0, lc.1, "*"))
-        key = alias_node(p)!
+        key = alias_node(var p)!
     elif c == '[' or c == '{'
-        key = collection_tag(p, flow_collection(p)!, pr)!
+        key = collection_tag(p, flow_collection(var p)!, pr)!
     elif c == '"' or c == '\''
-        count_node(p, p.pos)!
-        key = scalar_value(p, quoted(p)!, false, pr)!
+        count_node(var p, p.pos)!
+        key = scalar_value(p, quoted(var p)!, false, pr)!
     else
-        count_node(p, p.pos)!
-        key = scalar_value(p, plain_key(p), true, pr)!
-    key = anchored(p, key, pr)
-    skip_space(p)
+        count_node(var p, p.pos)!
+        key = scalar_value(p, plain_key(var p), true, pr)!
+    key = anchored(var p, key, pr)
+    skip_space(var p)
     Ok(key)
 
 // A plain implicit key: the text up to its `:`.
@@ -774,7 +774,7 @@ fn block_scalar(var p: Parser, n: Int) -> Result<Str, YamlError>
         elif b >= '1' and b <= '9' and explicit == 0
             explicit = b - '0'
             p.pos = p.pos + 1
-    if not is_blank(at(p, p.pos)) or not rest_is_empty(p)
+    if not is_blank(at(p, p.pos)) or not rest_is_empty(var p)
         let lc = line_col(p, head)
         return Err(BadBlockScalar(lc.0, lc.1, "header has text after its indicators"))
     let base = if n < 0
@@ -1167,15 +1167,15 @@ fn flow_collection(var p: Parser) -> Result<YamlValue, YamlError>
         ']'
     else
         '}'
-    enter(p, open)!
-    count_node(p, open)!
+    enter(var p, open)!
+    count_node(var p, open)!
     p.pos = p.pos + 1
     p.in_flow = p.in_flow + 1
     var items: [YamlValue] = []
     var pairs: [YamlPair] = []
     var lines: [Int] = []
     for _ in 0..p.n + 1
-        skip_flow_space(p)!
+        skip_flow_space(var p)!
         let b = at(p, p.pos)
         if b < 0
             let lc = line_col(p, open)
@@ -1191,15 +1191,15 @@ fn flow_collection(var p: Parser) -> Result<YamlValue, YamlError>
         if b == '?' and is_blank(at(p, p.pos + 1))
             explicit = true
             p.pos = p.pos + 1
-            skip_flow_space(p)!
+            skip_flow_space(var p)!
         var key = YamlNull
         let kb = at(p, p.pos)
         if not (kb == ':' and flow_colon(p, p.pos)) and not (explicit and (kb == ',' or kb == close))
-            key = flow_node(p)!
+            key = flow_node(var p)!
         else
-            count_node(p, p.pos)!
+            count_node(var p, p.pos)!
         let key_end = p.pos
-        let crossed = skip_flow_space(p)!
+        let crossed = skip_flow_space(var p)!
         // In a flow sequence a pair's implicit key stays on one line
         // (section 7.4.1).
         if is_seq and crossed and not explicit and at(p, p.pos) == ':'
@@ -1210,22 +1210,22 @@ fn flow_collection(var p: Parser) -> Result<YamlValue, YamlError>
         if at(p, p.pos) == ':'
             has_value = true
             p.pos = p.pos + 1
-            skip_flow_space(p)!
+            skip_flow_space(var p)!
             let vb = at(p, p.pos)
             if vb == ',' or vb == close
-                count_node(p, p.pos)!
+                count_node(var p, p.pos)!
             else
-                value = flow_node(p)!
-            skip_flow_space(p)!
+                value = flow_node(var p)!
+            skip_flow_space(var p)!
         if is_seq and not has_value and not explicit
             list.push(items, key)
         else
             if not has_value
-                count_node(p, p.pos)!
+                count_node(var p, p.pos)!
             check_key(p, key, entry_pos, pairs, lines)!
             let pair = YamlPair { key: key, value: value }
             if is_seq
-                count_node(p, entry_pos)!
+                count_node(var p, entry_pos)!
                 list.push(items, YamlMap([pair]))
             else
                 list.push(pairs, pair)
@@ -1239,7 +1239,7 @@ fn flow_collection(var p: Parser) -> Result<YamlValue, YamlError>
                 return Err(UnterminatedFlow(lc.0, lc.1))
             let lc = line_col(p, p.pos)
             return Err(UnexpectedFlowClose(lc.0, lc.1))
-    leave(p)
+    leave(var p)
     p.in_flow = p.in_flow - 1
     if is_seq
         return Ok(YamlSeq(items))
@@ -1254,21 +1254,21 @@ fn flow_colon(p: Parser, pos: Int) -> Bool
 
 // A node inside a flow collection.
 fn flow_node(var p: Parser) -> Result<YamlValue, YamlError>
-    let pr = props(p)!
-    skip_flow_space(p)!
+    let pr = props(var p)!
+    skip_flow_space(var p)!
     let c = at(p, p.pos)
     if c == '*'
-        return alias_node(p)
+        return alias_node(var p)
     var v = YamlNull
     if c == '[' or c == '{'
-        v = collection_tag(p, flow_collection(p)!, pr)!
+        v = collection_tag(p, flow_collection(var p)!, pr)!
     elif c == '"' or c == '\''
-        count_node(p, p.pos)!
-        v = scalar_value(p, quoted(p)!, false, pr)!
+        count_node(var p, p.pos)!
+        v = scalar_value(p, quoted(var p)!, false, pr)!
     elif c == ',' or c == ']' or c == '}' or c < 0 or c == ':' and flow_colon(p, p.pos)
-        count_node(p, p.pos)!
+        count_node(var p, p.pos)!
         v = scalar_value(p, "", true, pr)!
     else
-        count_node(p, p.pos)!
-        v = scalar_value(p, plain(p, -1, true)!, true, pr)!
-    Ok(anchored(p, v, pr))
+        count_node(var p, p.pos)!
+        v = scalar_value(p, plain(var p, -1, true)!, true, pr)!
+    Ok(anchored(var p, v, pr))

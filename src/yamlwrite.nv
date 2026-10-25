@@ -193,7 +193,7 @@ pub fn stream_to_string(docs: [YamlValue], style: YamlStyle) -> Result<Str, Yaml
             return Err(e)
         if i > 0 or style.explicit_start
             list.push(parts, "---\n")
-        document(docs[i], style, parts)
+        document(docs[i], style, var parts)
     if style.explicit_end
         list.push(parts, "...\n")
     Ok(str.join(parts, ""))
@@ -429,15 +429,15 @@ fn document(v: YamlValue, style: YamlStyle, var parts: [Str])
             if list.len(pairs) == 0
                 list.push(parts, "{}\n")
             else
-                block_map(pairs, 0, style, parts)
+                block_map(pairs, 0, style, var parts)
         YamlSeq(items) =>
             if list.len(items) == 0
                 list.push(parts, "[]\n")
             else
-                block_seq(items, 0, style, parts)
+                block_seq(items, 0, style, var parts)
         _              =>
             list.push(parts, "")
-            after_indicator(v, 0, 0, style, parts)
+            after_indicator(v, 0, 0, style, var parts)
 
 fn spaces(n: Int) -> Str
     str.repeat(" ", n)
@@ -452,12 +452,12 @@ fn block_map(pairs: [YamlPair], indent: Int, style: YamlStyle, var parts: [Str])
     for pair in pairs
         let head = spaces(indent) + key_text(pair.key) + ":"
         list.push(parts, head)
-        value_after(pair.value, indent, str.len(head), style, parts, true)
+        value_after(pair.value, indent, str.len(head), style, var parts, true)
 
 fn block_seq(items: [YamlValue], indent: Int, style: YamlStyle, var parts: [Str])
     for x in items
         list.push(parts, spaces(indent) + "-")
-        value_after(x, indent, indent + 1, style, parts, false)
+        value_after(x, indent, indent + 1, style, var parts, false)
 
 // The node after a `key:` or a `-` at `indent`, the line so far `used`
 // columns long.
@@ -470,10 +470,10 @@ fn value_after(v: YamlValue, indent: Int, used: Int, style: YamlStyle, var parts
                 list.push(parts, " {}\n")
             elif in_map
                 list.push(parts, "\n")
-                block_map(pairs, inner, style, parts)
+                block_map(pairs, inner, style, var parts)
             else
                 var nested: [Str] = []
-                block_map(pairs, indent + 2, style, nested)
+                block_map(pairs, indent + 2, style, var nested)
                 list.push(parts, " " + str.slice(nested[0], indent + 2, str.len(nested[0])))
                 list.append(parts, nested[1:list.len(nested)])
         YamlSeq(items) =>
@@ -483,15 +483,15 @@ fn value_after(v: YamlValue, indent: Int, used: Int, style: YamlStyle, var parts
                 list.push(parts, " " + flow_text(v) + "\n")
             elif in_map
                 list.push(parts, "\n")
-                block_seq(items, (if style.indent_sequences then inner else indent), style, parts)
+                block_seq(items, (if style.indent_sequences then inner else indent), style, var parts)
             else
                 var nested: [Str] = []
-                block_seq(items, indent + 2, style, nested)
+                block_seq(items, indent + 2, style, var nested)
                 list.push(parts, " " + str.slice(nested[0], indent + 2, str.len(nested[0])))
                 list.append(parts, nested[1:list.len(nested)])
         _              =>
             list.push(parts, " ")
-            after_indicator(v, inner, used + 1, style, parts)
+            after_indicator(v, inner, used + 1, style, var parts)
 
 // A scalar at the end of a line, `used` columns in, whose continuation
 // lines are indented to `inner`.

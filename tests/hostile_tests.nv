@@ -4,6 +4,8 @@
 use std.test
 use yamlread
 use yamlsafe
+use yamlerror
+use yamlnode
 
 fn refused(r: Result<YamlValue, YamlError>) -> Bool []
     match r

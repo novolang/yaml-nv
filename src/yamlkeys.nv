@@ -233,7 +233,7 @@ pub fn path_of(segments: [Str]) -> Str
 // ```
 pub fn paths(v: YamlValue) -> [Str]
     var out: [Str] = []
-    collect_paths(v, [], out)
+    collect_paths(v, [], var out)
     out
 
 // The string at a path, or why not.
@@ -590,12 +590,12 @@ fn collect_paths(v: YamlValue, prefix: [Str], var out: [Str])
                 list.push(out, path_of(prefix))
             for pair in pairs
                 if let YamlStr(k) = pair.key
-                    collect_paths(pair.value, list.concat(prefix, [k]), out)
+                    collect_paths(pair.value, list.concat(prefix, [k]), var out)
         YamlSeq(items) =>
             if list.len(items) == 0 and list.len(prefix) > 0
                 list.push(out, path_of(prefix))
             for i in 0..list.len(items)
-                collect_paths(items[i], list.concat(prefix, ["${i}"]), out)
+                collect_paths(items[i], list.concat(prefix, ["${i}"]), var out)
         _              =>
             list.push(out, path_of(prefix))
 

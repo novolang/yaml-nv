@@ -7,6 +7,7 @@
 use std.test
 use yamlerror
 use yamlsafe
+use yamlnode
 
 @test
 fn test_the_standard_policy_refuses_every_non_core_tag() [io]
