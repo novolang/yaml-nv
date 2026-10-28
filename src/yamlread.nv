@@ -57,7 +57,7 @@ pub struct YamlReader
     // chunk boundary.
     partial: Str
     // The trailing bytes of a UTF-8 sequence a chunk ended inside.
-    pending: [Int]
+    pending: [u8]
     // Whether a document is open: a `---` has started one, or content
     // has.
     in_doc: Bool
@@ -374,7 +374,7 @@ struct Machine
     var line: Int
     var doc_index: Int
     var partial: Str
-    var pending: [Int]
+    var pending: [u8]
     var in_doc: Bool
     var doc_lines: [Str]
     var doc_line: Int
