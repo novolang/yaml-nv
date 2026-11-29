@@ -5,6 +5,12 @@ All notable changes to yaml-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.5 — 2026-11-29
+
+### Changed
+
+- `yamlnode` calls `math.max`, `ascii.is_digit` and `ascii.hex_value` in place of its private `max_int` and `is_digit` and the hexadecimal branches of `digit_value`; `yamlparse` calls `ascii.hex_value` in place of its private `hex_digit`. No signature or answer changes. The `novo` floor is `>= 0.26.3`.
+
 ## 0.1.4 — 2026-11-03
 
 This release requires novo 0.23.0 or later.

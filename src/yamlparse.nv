@@ -1079,7 +1079,7 @@ fn escape(p: Parser, pos: Int) -> Result<Str, YamlError>
     if width > 0
         var v = 0
         for i in 0..width
-            let d = hex_digit(at(p, pos + 2 + i))
+            let d = ascii.hex_value(at(p, pos + 2 + i))
             if d < 0
                 return Err(bad_escape(p, pos, pos + 3 + i))
             v = v * 16 + d
@@ -1121,16 +1121,6 @@ fn simple_escape(c: Int) -> Int
         0x2028
     elif c == 'P'
         0x2029
-    else
-        -1
-
-fn hex_digit(b: Int) -> Int
-    if b >= '0' and b <= '9'
-        b - '0'
-    elif b >= 'a' and b <= 'f'
-        b - 'a' + 10
-    elif b >= 'A' and b <= 'F'
-        b - 'A' + 10
     else
         -1
 

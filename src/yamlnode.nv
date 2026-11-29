@@ -315,7 +315,7 @@ pub fn depth(v: YamlValue) -> Int
         YamlMap(pairs) =>
             var most = 0
             for p in pairs
-                let d = max_int(depth(p.key), depth(p.value))
+                let d = math.max(depth(p.key), depth(p.value))
                 if d > most
                     most = d
             most + 1
@@ -359,12 +359,6 @@ pub fn node_count(v: YamlValue) -> Int
 
 // ── Resolution ────────────────────────────────────────────────────────
 
-fn max_int(a: Int, b: Int) -> Int
-    if a > b
-        a
-    else
-        b
-
 fn pairs_equal(a: [YamlPair], b: [YamlPair]) -> Bool
     if list.len(a) != list.len(b)
         return false
@@ -384,9 +378,6 @@ fn items_equal(a: [YamlValue], b: [YamlValue]) -> Bool
 fn one_of(text: Str, words: [Str]) -> Bool
     list.contains(words, text)
 
-fn is_digit(b: Int) -> Bool
-    b >= '0' and b <= '9'
-
 // Whether every byte of `text` from `from` is a digit of `base`, and
 // there is at least one.
 fn digits(text: Str, from: Int, base: Int) -> Bool
@@ -399,14 +390,11 @@ fn digits(text: Str, from: Int, base: Int) -> Bool
     true
 
 fn digit_value(b: Int) -> Int
-    if is_digit(b)
-        b - '0'
-    elif b >= 'a' and b <= 'f'
-        b - 'a' + 10
-    elif b >= 'A' and b <= 'F'
-        b - 'A' + 10
-    else
+    let v = ascii.hex_value(b)
+    if v < 0
         99
+    else
+        v
 
 // The integer `text[from:]` spells in `base`, negated when `negative`,
 // or `None` when it does not fit in 64 bits.
@@ -437,7 +425,7 @@ fn decimal_float(text: Str) -> ?Float
         i = 1
     var before = 0
     for _ in i..n
-        if not is_digit(str.byte_at_or(text, i, 0))
+        if not ascii.is_digit(str.byte_at_or(text, i, 0))
             break
         i = i + 1
         before = before + 1
@@ -445,7 +433,7 @@ fn decimal_float(text: Str) -> ?Float
     if str.byte_at_or(text, i, 0) == '.'
         i = i + 1
         for _ in i..n
-            if not is_digit(str.byte_at_or(text, i, 0))
+            if not ascii.is_digit(str.byte_at_or(text, i, 0))
                 break
             i = i + 1
             after = after + 1
@@ -519,7 +507,7 @@ fn resolve_json(text: Str) -> YamlValue
         0
     let lead = str.byte_at_or(text, from, 0)
     let second = str.byte_at_or(text, from + 1, 0)
-    if lead == '0' and is_digit(second)
+    if lead == '0' and ascii.is_digit(second)
         return YamlStr(text)
     if digits(text, from, 10)
         return int_or_str(text, integer(text, from, 10, from == 1))
