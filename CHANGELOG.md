@@ -5,6 +5,39 @@ All notable changes to yaml-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.2.0 — 2026-12-05
+
+### Added
+
+- `YamlLimits` has two members with defaults: `max_items` (1048576) for
+  the entries of one mapping or sequence, and `max_total_bytes`
+  (64 MiB) for the stream and for a document's scalars with its aliases
+  expanded.  `standard()` uses those values and `hardened()` uses 10000
+  and 1 MiB; `with_max_items` and `with_max_total_bytes` set them.
+- `TooLarge(line, col, what, limit)` is the error for a quantity past
+  its limit, and `is_safety_refusal` counts it as one.
+- `docs/security.md` lists each entry that reads text, its checks, and
+  the assessment of this release.
+
+### Changed
+
+- A read takes time in proportion to the stream.  A mapping's keys are
+  checked for a duplicate in one step each; a collection key, where the
+  policy allows one, is compared with the mapping's other collection
+  keys only.  The size of an anchor's value is counted as it is read.
+  A reader fed in small chunks keeps the open document as a few pieces
+  and checks it again only when it has doubled in size, so a refusal
+  inside an open document may be reported by a later `feed` or by
+  `finish`.
+- A scalar past `max_scalar_bytes` is `TooLarge`, where it was
+  `BadBlockScalar` or `UnterminatedQuote`.  This, the new error arm and
+  the new bounds are the reasons for the minor version.
+- A byte sequence that encodes a surrogate, a code point past
+  U+10FFFF, or a code point in more bytes than it needs is refused as
+  not UTF-8.
+- Reserved directives are read and set aside rather than kept with the
+  next document.
+
 ## 0.1.5 — 2026-11-29
 
 ### Changed

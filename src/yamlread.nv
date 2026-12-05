@@ -54,20 +54,23 @@ pub struct YamlReader
     // How many documents have been emitted so far in this stream.
     doc_index: Int
     // The bytes of the current line not yet ended, carried across a
-    // chunk boundary.
-    partial: Str
+    // chunk boundary, as pieces joined when the line ends.
+    partial: [Str]
     // The trailing bytes of a UTF-8 sequence a chunk ended inside.
     pending: [u8]
     // Whether a document is open: a `---` has started one, or content
     // has.
     in_doc: Bool
-    // The lines of the open document so far.
+    // The lines of the open document so far, each ended by a line feed,
+    // as pieces.  A piece is at most half the size of the one before
+    // it, so there are few of them and a call copies only those.
     doc_lines: [Str]
     // The stream line of the open document's first line.
     doc_line: Int
     // Whether the open document began with a `---` line.
     marked: Bool
-    // The directives read since the last document, `%YAML` and `%TAG`.
+    // The directives read since the last document, `%YAML` and `%TAG`,
+    // each ended by a line feed, as pieces.
     directives: [Str]
     // The anchors the most recently completed document defined, in
     // the order it defined them.  An anchor is scoped to its document
@@ -75,6 +78,17 @@ pub struct YamlReader
     anchors: [Str]
     // The sticky failure, or `None`.
     failure: ?YamlError
+    // The first directive since the last document, for a refusal that
+    // names it, or "".
+    first_directive: Str = ""
+    // Whether a `%YAML` directive has been read since the last document.
+    yaml_seen: Bool = false
+    // The bytes of the open document, and how many it had when it was
+    // last checked.
+    doc_bytes: Int = 0
+    checked: Int = 0
+    // The bytes of the stream read so far.
+    fed: Int = 0
 
 // A reader at the start of a stream.
 //
@@ -93,7 +107,7 @@ pub struct YamlReader
 //         None    => println("ready")
 // ```
 pub fn reader(p: YamlLimits) -> YamlReader
-    YamlReader { limits: p, line: 1, doc_index: 0, partial: "", pending: [], in_doc: false,
+    YamlReader { limits: p, line: 1, doc_index: 0, partial: [], pending: [], in_doc: false,
                  doc_lines: [], doc_line: 1, marked: false, directives: [], anchors: [],
                  failure: None }
 
@@ -103,7 +117,11 @@ pub fn reader(p: YamlLimits) -> YamlReader
 // A document is complete when a `---` or `...` terminator or the end
 // of the stream closes it.  A chunk that ends mid-document produces
 // nothing for it and the reader carries the partial state; a chunk
-// that completes three documents produces three.  An empty chunk is
+// that completes three documents produces three.  The open document is
+// checked again each time it has doubled in size since it was last
+// checked, so a refusal in it is reported by a later `feed` or by
+// `finish`, and feeding a stream takes time in proportion to it
+// whatever the size of the chunks.  An empty chunk is
 // legal and completes nothing — it is not an end-of-stream signal,
 // because a caller reading a socket gets empty reads for reasons that
 // are not the end.  `finish` is the end-of-stream signal.
@@ -318,6 +336,8 @@ pub fn read_all<S: Read[e]>(src: S, p: YamlLimits) -> Result<[YamlValue], YamlEr
                 if bytes.len(chunk) == 0
                     break
                 feed_bytes(var m, bytes.to_byte_list(chunk))
+                if m.failure != None
+                    break
     end_of_stream(var m)
     if let Some(e) = m.failure
         return Err(e)
@@ -373,40 +393,78 @@ struct Machine
     limits: YamlLimits
     var line: Int
     var doc_index: Int
-    var partial: Str
+    var partial: [Str]
     var pending: [u8]
     var in_doc: Bool
     var doc_lines: [Str]
     var doc_line: Int
     var marked: Bool
     var directives: [Str]
-    var anchors: [Str]
+    // The anchors of the reader the machine started from, and those of
+    // a document the machine completed, when it completed one.  The
+    // first is shared with the reader rather than copied, so a call
+    // costs nothing for the anchors of an earlier document.
+    anchors: [Str]
+    var fresh: [Str]
+    var renamed: Bool
     var failure: ?YamlError
+    var first_directive: Str
+    var yaml_seen: Bool
+    var doc_bytes: Int
+    var checked: Int
+    var fed: Int
     var docs: [YamlValue]
     // The stream line each completed document started on.
     var starts: [Int]
 
 fn machine(r: YamlReader) -> Machine
-    Machine { limits: r.limits, line: r.line, doc_index: r.doc_index, partial: r.partial,
+    Machine { limits: r.limits, line: r.line, doc_index: r.doc_index, partial: r.partial[:],
               pending: r.pending[:], in_doc: r.in_doc, doc_lines: r.doc_lines[:],
               doc_line: r.doc_line, marked: r.marked, directives: r.directives[:],
-              anchors: r.anchors[:], failure: r.failure, docs: [], starts: [] }
+              anchors: r.anchors, fresh: [], renamed: false, failure: r.failure, first_directive: r.first_directive,
+              yaml_seen: r.yaml_seen, doc_bytes: r.doc_bytes, checked: r.checked, fed: r.fed,
+              docs: [], starts: [] }
 
 fn reader_of(m: Machine) -> YamlReader
-    YamlReader { limits: m.limits, line: m.line, doc_index: m.doc_index, partial: m.partial,
+    YamlReader { limits: m.limits, line: m.line, doc_index: m.doc_index, partial: m.partial[:],
                  pending: m.pending[:], in_doc: m.in_doc, doc_lines: m.doc_lines[:],
                  doc_line: m.doc_line, marked: m.marked, directives: m.directives[:],
-                 anchors: m.anchors[:], failure: m.failure }
+                 anchors: (if m.renamed then m.fresh[:] else m.anchors), failure: m.failure, first_directive: m.first_directive,
+                 yaml_seen: m.yaml_seen, doc_bytes: m.doc_bytes, checked: m.checked, fed: m.fed }
 
-// Read bytes: the complete UTF-8 sequences now, and the tail of one the
-// chunk ended inside with the next chunk.
+// Add `text` to a list of pieces, joining the last pieces while the
+// last is at least half the size of the one before it.  The sizes then
+// at least halve from each piece to the next, so a list of pieces
+// holding `n` bytes has at most one more piece than the bits of `n`,
+// and each byte is copied once for each time its piece doubles.
+fn add_piece(var pieces: [Str], text: Str)
+    if text == ""
+        return
+    list.push(pieces, text)
+    loop
+        let k = list.len(pieces)
+        if k < 2 or str.len(pieces[k - 1]) * 2 < str.len(pieces[k - 2])
+            break
+        let joined = pieces[k - 2] + pieces[k - 1]
+        pieces = pieces[0:k - 2]
+        list.push(pieces, joined)
+
+fn pieces_len(pieces: [Str]) -> Int
+    var n = 0
+    for x in pieces
+        n = n + str.len(x)
+    n
+
 // Read the open document so far, and keep a refusal that no later line
 // could undo.  An unclosed quote or bracket may still be closed by the
 // next chunk; every other refusal is about lines that are complete.
+// The document is read again only when it has doubled in size since it
+// was last read.
 fn probe(var m: Machine)
-    if not m.in_doc or m.failure != None
+    if not m.in_doc or m.failure != None or m.doc_bytes < m.checked * 2
         return
-    let text = str.join(m.doc_lines, "\n") + "\n"
+    m.checked = m.doc_bytes
+    let text = str.join(m.doc_lines, "")
     var names: [Str] = []
     match yamlparse.parse_doc(text, m.doc_line, handles(m), m.limits, m.marked, var names)
         Ok(_)  =>
@@ -420,8 +478,13 @@ fn probe(var m: Machine)
                 _                       =>
                     m.failure = Some(e)
 
+// Read bytes: the complete UTF-8 sequences now, and the tail of one the
+// chunk ended inside with the next chunk.
 fn feed_bytes(var m: Machine, chunk: [u8])
     if m.failure != None
+        return
+    if m.fed + list.len(m.pending) + list.len(chunk) > m.limits.max_total_bytes
+        m.failure = Some(TooLarge(m.line, 1, "size of the stream in bytes", m.limits.max_total_bytes))
         return
     var all = list.concat(m.pending, chunk)
     let n = list.len(all)
@@ -433,7 +496,6 @@ fn feed_bytes(var m: Machine, chunk: [u8])
         m.failure = Some(byte_fault(m, body, bad))
         return
     feed_text(var m, bytes.to_str(bytes.from_byte_list(body)))
-
 // How many bytes at the end of `bs` begin a UTF-8 sequence that is not
 // complete yet.
 fn incomplete_tail(bs: [u8]) -> Int
@@ -474,8 +536,25 @@ fn utf8_fault(bs: [u8]) -> Int
         for k in 1..need
             if bs[i + k] < 0x80 or bs[i + k] >= 0xC0
                 return i
+        if not second_byte_ok(b, bs[i + 1])
+            return i
         i = i + need
     -1
+
+// Whether the byte after a lead byte keeps the sequence to the shortest
+// form of a code point that is not a surrogate and is at most U+10FFFF
+// (RFC 3629, section 4).
+fn second_byte_ok(lead: Int, second: Int) -> Bool
+    if lead == 0xE0
+        second >= 0xA0
+    elif lead == 0xED
+        second < 0xA0
+    elif lead == 0xF0
+        second >= 0x90
+    elif lead == 0xF4
+        second < 0x90
+    else
+        true
 
 // The length of the UTF-8 sequence a lead byte starts, or 0 for a byte
 // that starts none.
@@ -493,7 +572,7 @@ fn sequence_length(b: Int) -> Int
 // stream.
 fn byte_fault(m: Machine, body: [u8], at: Int) -> YamlError
     var line = m.line
-    var col = str.len(m.partial) + 1
+    var col = pieces_len(m.partial) + 1
     for i in 0..at
         if body[i] == '\n'
             line = line + 1
@@ -503,22 +582,30 @@ fn byte_fault(m: Machine, body: [u8], at: Int) -> YamlError
     UnexpectedByte(line, col, body[at])
 
 // Read text: every line it completes, and the rest kept for later.
+// The stream is refused once it passes `max_total_bytes`.
 fn feed_text(var m: Machine, text: Str)
     if m.failure != None
         return
-    let data = m.partial + text
-    let n = str.len(data)
+    m.fed = m.fed + str.len(text)
+    if m.fed > m.limits.max_total_bytes
+        m.failure = Some(TooLarge(m.line, 1, "size of the stream in bytes", m.limits.max_total_bytes))
+        return
+    let n = str.len(text)
     var start = 0
     for i in 0..n
-        if str.byte_at_or(data, i, 0) == '\n'
-            var e = i
-            if e > start and str.byte_at_or(data, e - 1, 0) == '\r'
-                e = e - 1
-            take_line(var m, str.slice(data, start, e))
+        if str.byte_at_or(text, i, 0) == '\n'
+            var line = str.slice(text, start, i)
+            if list.len(m.partial) > 0
+                list.push(m.partial, line)
+                line = str.join(m.partial, "")
+                m.partial = []
+            if str.ends_with(line, "\r")
+                line = str.slice(line, 0, str.len(line) - 1)
+            take_line(var m, line)
             start = i + 1
             if m.failure != None
                 break
-    m.partial = str.slice(data, start, n)
+    add_piece(var m.partial, str.slice(text, start, n))
 
 fn end_of_stream(var m: Machine)
     if m.failure != None
@@ -526,16 +613,16 @@ fn end_of_stream(var m: Machine)
     if list.len(m.pending) > 0
         m.failure = Some(byte_fault(m, m.pending, 0))
         return
-    if m.partial != ""
-        let last = m.partial
-        m.partial = ""
+    if list.len(m.partial) > 0
+        let last = str.join(m.partial, "")
+        m.partial = []
         take_line(var m, last)
     if m.in_doc and m.failure == None
         emit(var m)
-    elif not m.in_doc and m.failure == None and list.len(m.directives) > 0
+    elif not m.in_doc and m.failure == None and m.first_directive != ""
         // A directive belongs to the document after it, and there is
         // none (section 9.2).
-        m.failure = Some(BadDirective(m.line - 1, 1, m.directives[0]))
+        m.failure = Some(BadDirective(m.line - 1, 1, m.first_directive))
 
 // Whether `line` is the document marker `mark` (section 9.1.4): at the
 // start of the line and followed by whitespace or nothing.
@@ -547,58 +634,72 @@ fn blank_or_comment(line: Str) -> Bool
     let t = str.trim(line)
     t == "" or str.starts_with(t, "#")
 
+// Start the open document with its first line.
+fn open_doc(var m: Machine, first: Str, marked: Bool)
+    m.in_doc = true
+    m.marked = marked
+    m.doc_line = m.line
+    m.doc_lines = [first + "\n"]
+    m.doc_bytes = str.len(first) + 1
+    m.checked = 0
+
 // One complete line of the stream.
 fn take_line(var m: Machine, line: Str)
     if marker(line, "---")
         if m.in_doc
             emit(var m)
         if m.failure == None
-            m.in_doc = true
-            m.marked = true
-            m.doc_line = m.line
-            m.doc_lines = ["   " + str.slice(line, 3, str.len(line))]
+            open_doc(var m, "   " + str.slice(line, 3, str.len(line)), true)
     elif marker(line, "...")
         if m.in_doc
             emit(var m)
-        elif list.len(m.directives) > 0
-            m.failure = Some(BadDirective(m.line, 1, m.directives[0]))
+        elif m.first_directive != ""
+            m.failure = Some(BadDirective(m.line, 1, m.first_directive))
         let rest = str.slice(line, 3, str.len(line))
         if m.failure == None and not blank_or_comment(rest)
             let t = str.trim_start(rest)
             m.failure = Some(UnexpectedByte(m.line, str.len(line) - str.len(t) + 1,
                                             str.byte_at_or(t, 0, 0)))
-        m.directives = []
+        clear_directives(var m)
     elif m.in_doc
-        list.push(m.doc_lines, line)
+        add_piece(var m.doc_lines, line + "\n")
+        m.doc_bytes = m.doc_bytes + str.len(line) + 1
     elif str.starts_with(line, "%")
         directive(var m, line)
     elif not blank_or_comment(line)
-        if list.len(m.directives) > 0
-            m.failure = Some(BadDirective(m.line, 1, m.directives[0]))
+        if m.first_directive != ""
+            m.failure = Some(BadDirective(m.line, 1, m.first_directive))
         else
-            m.in_doc = true
-            m.marked = false
-            m.doc_line = m.line
-            m.doc_lines = [line]
+            open_doc(var m, line, false)
     m.line = m.line + 1
+
+fn clear_directives(var m: Machine)
+    m.directives = []
+    m.first_directive = ""
+    m.yaml_seen = false
 
 // A `%YAML` or `%TAG` directive (section 6.8), kept for the next
 // document.  A `%YAML` for a version other than 1.x, a second one, and
 // a malformed `%TAG` are refused; any other directive is reserved and
-// ignored, as section 6.8.1 says.
+// ignored, as section 6.8.1 says, and only the first is remembered, for
+// a refusal that names it.
 fn directive(var m: Machine, line: Str)
     let words = str.words(line)
     let name = words[0]
     var ok = true
     let count = significant_words(words)
     if name == "%YAML"
-        ok = count == 2 and version_ok(words[1]) and not has_yaml_directive(m)
+        ok = count == 2 and version_ok(words[1]) and not m.yaml_seen
+        m.yaml_seen = true
     elif name == "%TAG"
         ok = count == 3 and str.starts_with(words[1], "!") and str.ends_with(words[1], "!")
     if not ok
         m.failure = Some(BadDirective(m.line, 1, line))
         return
-    list.push(m.directives, line)
+    if m.first_directive == ""
+        m.first_directive = line
+    if name == "%TAG"
+        add_piece(var m.directives, line + "\n")
 
 // How many words a directive has before a comment.
 fn significant_words(words: [Str]) -> Int
@@ -619,33 +720,31 @@ fn version_ok(v: Str) -> Bool
             return false
     true
 
-fn has_yaml_directive(m: Machine) -> Bool
-    for d in m.directives
-        if str.starts_with(d, "%YAML")
-            return true
-    false
-
 // The `%TAG` handles the pending directives declare.
 fn handles(m: Machine) -> HashMap<Str, Str>
     var out: HashMap<Str, Str> = HashMap.new()
-    for d in m.directives
-        let words = str.words(d)
-        if words[0] == "%TAG"
-            out.set(words[1], words[2])
+    for piece in m.directives
+        for d in str.split(piece, "\n")
+            if d != ""
+                let words = str.words(d)
+                out.set(words[1], words[2])
     out
 
 // Parse the open document and add it to the completed ones.
 fn emit(var m: Machine)
-    let text = str.join(m.doc_lines, "\n") + "\n"
+    let text = str.join(m.doc_lines, "")
     var names: [Str] = []
     match yamlparse.parse_doc(text, m.doc_line, handles(m), m.limits, m.marked, var names)
         Ok(v)  =>
             list.push(m.docs, v)
             list.push(m.starts, m.doc_line)
-            m.anchors = names
+            m.fresh = names
+            m.renamed = true
             m.doc_index = m.doc_index + 1
         Err(e) =>
             m.failure = Some(e)
     m.in_doc = false
     m.doc_lines = []
-    m.directives = []
+    m.doc_bytes = 0
+    m.checked = 0
+    clear_directives(var m)

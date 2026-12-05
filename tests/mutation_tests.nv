@@ -1,0 +1,148 @@
+// mutation_tests.nv — the reader on valid documents changed at random,
+// from a fixed seed, so a run is the same run every time.
+//
+//     novo test tests/mutation_tests.nv
+//
+// A change is one of: a byte replaced, a byte inserted, a byte removed,
+// a byte set to one that opens or closes a construct, a cut, or a run
+// of bytes repeated.  Each document gets one to four of them and is
+// then read as bytes, fed in chunks of seven bytes, and read as text.
+// What the test requires is that every read answers, `Ok` or `Err`,
+// with no panic, that the three ways of reading agree on whether the
+// stream reads, and that no document takes longer than a second.  The limits
+// are small, so a reader that holds to them stays within a few
+// megabytes; one that grew past them would show as a slow read.
+
+use std.test
+use std.str
+use std.bytes
+use std.time
+use yamlread
+use yamlsafe
+use yamlerror
+use yamlnode
+use yamlwrite
+
+// How many changed documents are read.
+fn rounds() -> Int
+    3000
+
+// The next value of a linear congruential generator, below 2^31.
+fn step(x: Int) -> Int
+    (x * 1103515245 + 12345) % 2147483648
+
+// A value below `n`, drawn from the state `x`.
+fn below(x: Int, n: Int) -> Int
+    if n <= 0
+        0
+    else
+        x / 65536 % n
+
+// Bytes that open or close a construct, or that are not UTF-8.
+fn sharp() -> [Int]
+    ['[', ']', '{', '}', '"', '\'', '\\', ':', ',', '#', '\n', '\t', ' ', '-', '?', '&', '*',
+     '!', '|', '>', '%', '<', '.', 0, 255, 192, 237]
+
+fn samples() -> [Str]
+    ["%YAML 1.2\n---\nname: &n \"svc \\u00e9\"\nports: [80, 443]\nenv:\n  - {k: a, v: *n}\n" +
+     "  - k: b\n    v: 'it''s'\n...\n",
+     "fold: >-\n  one\n  two\n\n  three\nlit: |+\n  x\n\nnum: [0x1F, 0o17, -1.5e3, .inf, .nan, ~]\n",
+     "- &a [1, 2]\n- *a\n- ? [c, d]\n  : e\n- !!str 12\n- \"x\\ty\\n\"\n--- 2\n--- {a: [b, {c: d}]}\n",
+     "base: &b\n  x: 1\nderived:\n  <<: *b\n  y: 2\nlist:\n- a\n- b:\n    c: d\n"]
+
+// One random change to `doc`, and the generator state after it.
+fn mutate(doc: Str, seed: Int) -> (Str, Int)
+    var x = step(seed)
+    let op = below(x, 6)
+    x = step(x)
+    let n = str.len(doc)
+    let at = below(x, n + 1)
+    x = step(x)
+    let r = below(x, 256)
+    let s = sharp()
+    let one = str.from_byte(r)
+    let sharp_one = str.from_byte(s[below(x * 7 + 3, list.len(s))])
+    if op == 0 and at < n
+        return (str.slice(doc, 0, at) + one + str.slice(doc, at + 1, n), x)
+    if op == 1
+        return (str.slice(doc, 0, at) + one + str.slice(doc, at, n), x)
+    if op == 2 and at < n
+        return (str.slice(doc, 0, at) + str.slice(doc, at + 1, n), x)
+    if op == 3
+        return (str.slice(doc, 0, at) + sharp_one + str.slice(doc, at, n), x)
+    if op == 4
+        return (str.slice(doc, 0, at), x)
+    if op == 5 and n < 4096
+        let from = below(r * 65536, at + 1)
+        return (str.slice(doc, 0, at) + str.slice(doc, from, at) + str.slice(doc, at, n), x)
+    (doc, x)
+
+// One to four changes to `doc`.
+fn mutate_some(doc: Str, seed: Int) -> (Str, Int)
+    var x = step(seed)
+    let count = 1 + below(x, 4)
+    var out = doc
+    for _ in 0..count
+        let (d, y) = mutate(out, x)
+        out = d
+        x = y
+    (out, x)
+
+// Whether a result is an answer, and whether it read.
+fn answered(r: Result<[YamlValue], YamlError>) -> Bool
+    match r
+        Ok(docs) =>
+            // A tree that was read can be written, and the writer's own
+            // check answers too.
+            match yamlwrite.stream_to_string(docs, yamlwrite.standard())
+                Ok(_)  => true
+                Err(_) => true
+        Err(e)   =>
+            test.assert(str.len(yamlerror.render(e, "f")) > 0)
+            false
+
+fn not_utf8(r: Result<[YamlValue], YamlError>) -> Bool
+    match r
+        Err(UnexpectedByte(_, _, _)) => true
+        _                            => false
+
+fn in_chunks(text: Str, lim: YamlLimits) -> Result<[YamlValue], YamlError>
+    var r = yamlread.reader(lim)
+    let n = str.len(text)
+    var at = 0
+    while at < n
+        let end = if at + 7 < n
+            at + 7
+        else
+            n
+        let (next, _) = yamlread.feed(r, bytes.from_str(str.slice(text, at, end)))
+        r = next
+        at = end
+    yamlread.finish(r)
+
+@test
+fn test_changed_documents_are_answered_within_the_limits() [io, time]
+    let lim = yamlsafe.with_complex_keys(yamlsafe.with_max_total_bytes(yamlsafe.with_max_items(
+              yamlsafe.with_max_nodes(yamlsafe.with_max_depth(yamlsafe.standard(), 32), 2048), 512),
+              8192),
+              true)
+    let docs = samples()
+    var seed = 20261205
+    var slowest = 0
+    for i in 0..rounds()
+        let (text, next) = mutate_some(docs[i % list.len(docs)], seed)
+        seed = next
+        let t0 = time.ticks_us()
+        let as_bytes = yamlread.parse_bytes(bytes.from_str(text), lim)
+        let whole = answered(as_bytes)
+        let fed = answered(in_chunks(text, lim))
+        test.assert(whole == fed)
+        // The text entries take a `Str` as it is, and only the byte
+        // entries check UTF-8, so the two agree on text that is UTF-8.
+        if not not_utf8(as_bytes)
+            test.assert(answered(yamlread.parse_stream(text, lim)) == whole)
+        let took = time.ticks_us() - t0
+        if took > slowest
+            slowest = took
+    println("  the slowest document took ${slowest} us")
+    test.assert(slowest < 1000000)

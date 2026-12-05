@@ -57,10 +57,15 @@ struct Parser
     handles: HashMap<Str, Str>
     var pos: Int
     var anchors: HashMap<Str, YamlValue>
+    // The nodes, and the bytes of scalars, of each anchor's value, which
+    // an alias adds to the document's counts.
     var sizes: HashMap<Str, Int>
+    var byte_sizes: HashMap<Str, Int>
     var uses: HashMap<Str, Int>
     var names: [Str]
     var nodes: Int
+    // The bytes of the document's scalars, aliases expanded.
+    var bytes: Int
     var depth: Int
     // The indentation of the block a flow collection or a quoted
     // scalar sits in: its continuation lines must be indented past it
@@ -92,8 +97,8 @@ fn parse_doc(text: Str, first_line: Int, handles: HashMap<Str, Str>, limits: Yam
             list.push(starts, i + 1)
     var p = Parser { s: text, n: str.len(text), first_line: first_line, starts: starts,
                      limits: limits, handles: handles, pos: 0, anchors: HashMap.new(),
-                     sizes: HashMap.new(), uses: HashMap.new(), names: [], nodes: 0,
-                     depth: 0, indent: -1, in_flow: 0 }
+                     sizes: HashMap.new(), byte_sizes: HashMap.new(), uses: HashMap.new(),
+                     names: [], nodes: 0, bytes: 0, depth: 0, indent: -1, in_flow: 0 }
     skip_to_content(var p)!
     var v = YamlNull
     if p.pos < p.n
@@ -215,6 +220,23 @@ fn add_nodes(var p: Parser, pos: Int, k: Int) -> Result<Bool, YamlError>
         return Err(AliasBudgetExceeded(lc.0, lc.1, p.limits.max_nodes))
     Ok(true)
 
+// Count the bytes of a scalar, or of an alias's value, against
+// `max_total_bytes`.
+fn add_bytes(var p: Parser, pos: Int, k: Int) -> Result<Bool, YamlError>
+    p.bytes = p.bytes + k
+    if p.bytes > p.limits.max_total_bytes
+        let lc = line_col(p, pos)
+        return Err(TooLarge(lc.0, lc.1, "size of the document's scalars with its aliases expanded, in bytes",
+                            p.limits.max_total_bytes))
+    Ok(true)
+
+// Refuse a collection of more entries than `max_items`.
+fn within_items(p: Parser, pos: Int, count: Int) -> Result<Bool, YamlError>
+    if count > p.limits.max_items
+        let lc = line_col(p, pos)
+        return Err(TooLarge(lc.0, lc.1, "number of entries in one mapping or sequence", p.limits.max_items))
+    Ok(true)
+
 fn enter(var p: Parser, pos: Int) -> Result<Bool, YamlError>
     p.depth = p.depth + 1
     if p.depth > p.limits.max_depth
@@ -228,8 +250,7 @@ fn leave(var p: Parser)
 fn scalar_bound(p: Parser, pos: Int, len: Int) -> Result<Bool, YamlError>
     if len > p.limits.max_scalar_bytes
         let lc = line_col(p, pos)
-        return Err(BadBlockScalar(lc.0, lc.1,
-                                  "is longer than ${p.limits.max_scalar_bytes} bytes"))
+        return Err(TooLarge(lc.0, lc.1, "length of a scalar in bytes", p.limits.max_scalar_bytes))
     Ok(true)
 
 // ── Properties, anchors, aliases and tags ─────────────────────────────
@@ -348,14 +369,17 @@ fn collection_tag(p: Parser, v: YamlValue, pr: Props) -> Result<YamlValue, YamlE
     let lc = line_col(p, pr.tag_at)
     Err(BadTag(lc.0, lc.1, pr.tag))
 
-// Bind a node to its anchor, when it has one.
-fn anchored(var p: Parser, v: YamlValue, pr: Props) -> YamlValue
+// Bind a node to its anchor, when it has one.  `nodes` and `bytes` are
+// the document's counts before the node was read, so the node's own
+// size is the difference and nothing is walked.
+fn anchored(var p: Parser, v: YamlValue, pr: Props, nodes: Int, bytes: Int) -> YamlValue
     if pr.anchor != ""
-        p.anchors.set(pr.anchor, v)
-        p.sizes.set(pr.anchor, yamlnode.node_count(v))
-        p.uses.set(pr.anchor, 0)
-        if not list.contains(p.names, pr.anchor)
+        if not p.anchors.has(pr.anchor)
             list.push(p.names, pr.anchor)
+        p.anchors.set(pr.anchor, v)
+        p.sizes.set(pr.anchor, p.nodes - nodes)
+        p.byte_sizes.set(pr.anchor, p.bytes - bytes)
+        p.uses.set(pr.anchor, 0)
     v
 
 // An alias at `pos`: the node its anchor bound, counted against both
@@ -375,6 +399,7 @@ fn alias_node(var p: Parser) -> Result<YamlValue, YamlError>
         return Err(AliasRepeatExceeded(lc.0, lc.1, name, p.limits.max_alias_uses))
     p.uses.set(name, used)
     add_nodes(var p, start, p.sizes.get(name) ?? 1)!
+    add_bytes(var p, start, p.byte_sizes.get(name) ?? 0)!
     let v = p.anchors.get(name) ?? YamlNull
     Ok(v)
 
@@ -384,6 +409,8 @@ fn alias_node(var p: Parser) -> Result<YamlValue, YamlError>
 // to `n`.
 fn block_node(var p: Parser, n: Int, ctx: Int, same_line: Bool) -> Result<YamlValue, YamlError>
     let start = p.pos
+    let nodes = p.nodes
+    let bytes = p.bytes
     var pr = props(var p)!
     var inline = same_line
     var moved = false
@@ -406,7 +433,7 @@ fn block_node(var p: Parser, n: Int, ctx: Int, same_line: Bool) -> Result<YamlVa
         if not more or col <= n and not seq_here
             count_node(var p, start)!
             let empty = scalar_value(p, "", true, pr)!
-            return Ok(anchored(var p, empty, pr))
+            return Ok(anchored(var p, empty, pr, nodes, bytes))
         if key_at(p, p.pos)
             break
         pr = more_props(var p, pr)!
@@ -417,25 +444,26 @@ fn block_node(var p: Parser, n: Int, ctx: Int, same_line: Bool) -> Result<YamlVa
             let lc = line_col(p, p.pos)
             return Err(UnexpectedSequenceEntry(lc.0, lc.1, "a mapping value on its key's line"))
         let v = block_sequence(var p, col)!
-        return Ok(anchored(var p, collection_tag(p, v, pr)!, pr))
+        return Ok(anchored(var p, collection_tag(p, v, pr)!, pr, nodes, bytes))
     if c == '?' and is_blank(at(p, p.pos + 1)) or key_at(p, p.pos)
         if ctx == ctx_value() and inline
             let lc = line_col(p, p.pos)
             return Err(UnexpectedMappingValue(lc.0, lc.1, "a mapping value on its key's line"))
         let v = block_mapping(var p, col, no_props())!
-        return Ok(anchored(var p, collection_tag(p, v, pr)!, pr))
+        return Ok(anchored(var p, collection_tag(p, v, pr)!, pr, nodes, bytes))
     if c == '|' or c == '>'
         count_node(var p, p.pos)!
         let text = block_scalar(var p, n)!
+        add_bytes(var p, p.pos, str.len(text))!
         let v = scalar_value(p, text, false, pr)!
-        return Ok(anchored(var p, v, pr))
+        return Ok(anchored(var p, v, pr, nodes, bytes))
     if c == '*'
         if pr.anchor != "" or pr.tag != ""
             let lc = line_col(p, p.pos)
             return Err(BadTag(lc.0, lc.1, "*"))
         return alias_node(var p)
     let v = flow_or_scalar(var p, n, pr)!
-    Ok(anchored(var p, v, pr))
+    Ok(anchored(var p, v, pr, nodes, bytes))
 
 // The properties a node's first line left out, read from the line its
 // content starts on.
@@ -461,10 +489,13 @@ fn flow_or_scalar(var p: Parser, n: Int, pr: Props) -> Result<YamlValue, YamlErr
         let v = flow_collection(var p)!
         return collection_tag(p, v, pr)
     count_node(var p, p.pos)!
+    let at = p.pos
     if c == '"' or c == '\''
         let text = quoted(var p)!
+        add_bytes(var p, at, str.len(text))!
         return scalar_value(p, text, false, pr)
     let text = plain(var p, n, false)!
+    add_bytes(var p, at, str.len(text))!
     scalar_value(p, text, true, pr)
 
 // Whether `pos` is a block sequence entry: `-` followed by whitespace.
@@ -577,6 +608,7 @@ fn block_sequence(var p: Parser, m: Int) -> Result<YamlValue, YamlError>
         else
             item = block_node(var p, m, ctx_entry(), true)!
         list.push(items, item)
+        within_items(p, p.pos, list.len(items))!
         if not skip_to_content(var p)!
             break
         let col = column(p, p.pos)
@@ -597,6 +629,8 @@ fn block_mapping(var p: Parser, m: Int, first: Props) -> Result<YamlValue, YamlE
     count_node(var p, p.pos)!
     var pairs: [YamlPair] = []
     var key_lines: [Int] = []
+    var seen: HashMap<Str, Int> = HashMap.new()
+    var complex: [Int] = []
     var pending = first
     for _ in 0..p.n + 1
         let key_pos = p.pos
@@ -619,9 +653,10 @@ fn block_mapping(var p: Parser, m: Int, first: Props) -> Result<YamlValue, YamlE
             p.pos = p.pos + 1
             value = entry_value(var p, m, ctx_value())!
         pending = no_props()
-        check_key(p, key, key_pos, pairs, key_lines)!
+        check_key(p, key, key_pos, pairs, key_lines, var seen, var complex)!
         list.push(pairs, YamlPair { key: key, value: value })
         list.push(key_lines, line_col(p, key_pos).0)
+        within_items(p, key_pos, list.len(pairs))!
         if not skip_to_content(var p)!
             break
         let col = column(p, p.pos)
@@ -673,6 +708,8 @@ fn entry_value(var p: Parser, m: Int, ctx: Int) -> Result<YamlValue, YamlError>
 
 // An implicit key and its properties, left at its `:`.
 fn implicit_key(var p: Parser, m: Int, pending: Props) -> Result<YamlValue, YamlError>
+    let nodes = p.nodes
+    let bytes = p.bytes
     var pr = pending
     if pr.tag_at < 0 and pr.anchor == ""
         pr = props(var p)!
@@ -688,11 +725,18 @@ fn implicit_key(var p: Parser, m: Int, pending: Props) -> Result<YamlValue, Yaml
         key = collection_tag(p, flow_collection(var p)!, pr)!
     elif c == '"' or c == '\''
         count_node(var p, p.pos)!
-        key = scalar_value(p, quoted(var p)!, false, pr)!
+        let at = p.pos
+        let text = quoted(var p)!
+        add_bytes(var p, at, str.len(text))!
+        key = scalar_value(p, text, false, pr)!
     else
         count_node(var p, p.pos)!
-        key = scalar_value(p, plain_key(var p), true, pr)!
-    key = anchored(var p, key, pr)
+        let at = p.pos
+        let text = plain_key(var p)
+        add_bytes(var p, at, str.len(text))!
+        scalar_bound(p, at, str.len(text))!
+        key = scalar_value(p, text, true, pr)!
+    key = anchored(var p, key, pr, nodes, bytes)
     skip_space(var p)
     Ok(key)
 
@@ -709,17 +753,52 @@ fn plain_key(var p: Parser) -> Str
     str.slice(p.s, start, e)
 
 // Refuse the same key twice and, unless the policy allows one, a key
-// that is a collection.
-fn check_key(p: Parser, key: YamlValue, pos: Int, pairs: [YamlPair],
-             lines: [Int]) -> Result<Bool, YamlError>
-    let lc = line_col(p, pos)
+// that is a collection.  A scalar key is looked up in `seen`, a map
+// from its canonical text to its index, so a mapping's keys cost time
+// in proportion to their number.  A collection key is compared with
+// the mapping's other collection keys, whose indices `complex` holds.
+// The index of the key about to be added is `list.len(pairs)`.
+fn check_key(p: Parser, key: YamlValue, pos: Int, pairs: [YamlPair], lines: [Int],
+             var seen: HashMap<Str, Int>, var complex: [Int]) -> Result<Bool, YamlError>
     let k = yamlnode.kind_of(key)
-    if (k == KindMap or k == KindSeq) and not p.limits.allow_complex_keys
-        return Err(ComplexKey(lc.0, lc.1))
-    for i in 0..list.len(pairs)
-        if yamlnode.equal(pairs[i].key, key)
+    if k == KindMap or k == KindSeq
+        if not p.limits.allow_complex_keys
+            let lc = line_col(p, pos)
+            return Err(ComplexKey(lc.0, lc.1))
+        for i in complex
+            if yamlnode.equal(pairs[i].key, key)
+                let lc = line_col(p, pos)
+                return Err(DuplicateKey(lc.0, lc.1, key_text(key), lines[i]))
+        list.push(complex, list.len(pairs))
+        return Ok(true)
+    let canon = canonical(key)
+    match seen.get(canon)
+        Some(i) =>
+            let lc = line_col(p, pos)
             return Err(DuplicateKey(lc.0, lc.1, key_text(key), lines[i]))
+        None    =>
+            seen.set(canon, list.len(pairs))
     Ok(true)
+
+// A scalar key as one text that two keys share exactly when
+// `yamlnode.equal` calls them equal: the kind first, then the value.
+// Every NaN is one key and both zeros are one key, as `equal` has it.
+fn canonical(key: YamlValue) -> Str
+    match key
+        YamlStr(s)   => "s" + s
+        YamlInt(i)   => "i${i}"
+        YamlBool(b)  => if b
+            "b1"
+        else
+            "b0"
+        YamlFloat(f) =>
+            if f != f
+                "fnan"
+            elif f == 0.0
+                "f0"
+            else
+                "f${float.to_bits(f)}"
+        _            => "n"
 
 fn key_text(key: YamlValue) -> Str
     match key
@@ -1027,7 +1106,7 @@ fn quoted(var p: Parser) -> Result<Str, YamlError>
             continue
         if p.limits.max_scalar_bytes > 0 and k - open > p.limits.max_scalar_bytes
             let lc = line_col(p, open)
-            return Err(UnterminatedQuote(lc.0, lc.1))
+            return Err(TooLarge(lc.0, lc.1, "length of a scalar in bytes", p.limits.max_scalar_bytes))
         k = k + 1
 
 // Refuse the content at `pos`, on a continuation line of a flow
@@ -1164,6 +1243,8 @@ fn flow_collection(var p: Parser) -> Result<YamlValue, YamlError>
     var items: [YamlValue] = []
     var pairs: [YamlPair] = []
     var lines: [Int] = []
+    var seen: HashMap<Str, Int> = HashMap.new()
+    var complex: [Int] = []
     for _ in 0..p.n + 1
         skip_flow_space(var p)!
         let b = at(p, p.pos)
@@ -1212,14 +1293,21 @@ fn flow_collection(var p: Parser) -> Result<YamlValue, YamlError>
         else
             if not has_value
                 count_node(var p, p.pos)!
-            check_key(p, key, entry_pos, pairs, lines)!
-            let pair = YamlPair { key: key, value: value }
             if is_seq
+                // A pair in a flow sequence is a mapping of its own, so
+                // its key is checked against nothing.
+                var own: HashMap<Str, Int> = HashMap.new()
+                var own_complex: [Int] = []
+                let none: [YamlPair] = []
+                let no_lines: [Int] = []
+                check_key(p, key, entry_pos, none, no_lines, var own, var own_complex)!
                 count_node(var p, entry_pos)!
-                list.push(items, YamlMap([pair]))
+                list.push(items, YamlMap([YamlPair { key: key, value: value }]))
             else
-                list.push(pairs, pair)
+                check_key(p, key, entry_pos, pairs, lines, var seen, var complex)!
+                list.push(pairs, YamlPair { key: key, value: value })
                 list.push(lines, line_col(p, entry_pos).0)
+        within_items(p, entry_pos, list.len(items) + list.len(pairs))!
         let after = at(p, p.pos)
         if after == ','
             p.pos = p.pos + 1
@@ -1244,6 +1332,8 @@ fn flow_colon(p: Parser, pos: Int) -> Bool
 
 // A node inside a flow collection.
 fn flow_node(var p: Parser) -> Result<YamlValue, YamlError>
+    let nodes = p.nodes
+    let bytes = p.bytes
     let pr = props(var p)!
     skip_flow_space(var p)!
     let c = at(p, p.pos)
@@ -1254,11 +1344,17 @@ fn flow_node(var p: Parser) -> Result<YamlValue, YamlError>
         v = collection_tag(p, flow_collection(var p)!, pr)!
     elif c == '"' or c == '\''
         count_node(var p, p.pos)!
-        v = scalar_value(p, quoted(var p)!, false, pr)!
+        let at = p.pos
+        let text = quoted(var p)!
+        add_bytes(var p, at, str.len(text))!
+        v = scalar_value(p, text, false, pr)!
     elif c == ',' or c == ']' or c == '}' or c < 0 or c == ':' and flow_colon(p, p.pos)
         count_node(var p, p.pos)!
         v = scalar_value(p, "", true, pr)!
     else
         count_node(var p, p.pos)!
-        v = scalar_value(p, plain(var p, -1, true)!, true, pr)!
-    Ok(anchored(var p, v, pr))
+        let at = p.pos
+        let text = plain(var p, -1, true)!
+        add_bytes(var p, at, str.len(text))!
+        v = scalar_value(p, text, true, pr)!
+    Ok(anchored(var p, v, pr, nodes, bytes))

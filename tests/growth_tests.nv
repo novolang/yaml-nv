@@ -1,0 +1,163 @@
+// growth_tests.nv — reading a document takes time in proportion to its
+// size.
+//
+// Each kind of document is read at n, 2n, 4n and 8n items, and the time
+// of a read is the fastest of three.  A reader in proportion to the
+// document takes 8 times as long for 8n items as for n; one that
+// compares each item with every earlier one takes 64 times as long.
+// The test allows 24 times over the series, and 6 times for any one
+// doubling, since a step that first takes a string past the size the
+// allocator serves from its own pools costs more than double without
+// the reader being at fault.
+//
+//     novo test tests/growth_tests.nv
+
+use std.test
+use std.str
+use std.time
+use yamlread
+use yamlsafe
+
+// The size of the smallest document of each kind, in items.
+fn base() -> Int
+    8000
+
+// A document of `n` items of one kind.
+fn document(kind: Str, n: Int) -> Str
+    let b = str.builder_new()
+    if kind == "flow keys"
+        str.builder_append(b, "{")
+    if kind == "flow sequence"
+        str.builder_append(b, "[")
+    if kind == "quoted scalar"
+        str.builder_append(b, "s: \"")
+    if kind == "folded scalar"
+        str.builder_append(b, "s: >\n")
+    if kind == "documents"
+        str.builder_append(b, "")
+    for i in 0..n
+        if kind == "block keys"
+            str.builder_append(b, "k${i}: ${i}\n")
+        else if kind == "integer keys"
+            str.builder_append(b, "${i}: x\n")
+        else if kind == "flow keys"
+            if i > 0
+                str.builder_append(b, ", ")
+            str.builder_append(b, "k${i}: ${i}")
+        else if kind == "flow sequence"
+            str.builder_append(b, "${i}, ")
+        else if kind == "block sequence"
+            str.builder_append(b, "- ${i}\n")
+        else if kind == "anchors"
+            str.builder_append(b, "a${i}: &n${i} [${i}]\nb${i}: *n${i}\n")
+        else if kind == "nested mappings"
+            str.builder_append(b, "m${i}:\n  x: 1\n  y: [a, b]\n")
+        else if kind == "quoted scalar"
+            str.builder_append(b, "ab\\n ")
+        else if kind == "folded scalar"
+            str.builder_append(b, "  word ${i}\n")
+        else if kind == "documents"
+            str.builder_append(b, "--- ${i}\n")
+    if kind == "flow keys"
+        str.builder_append(b, "}\n")
+    if kind == "flow sequence"
+        str.builder_append(b, "]\n")
+    if kind == "quoted scalar"
+        str.builder_append(b, "\"\n")
+    let out = str.builder_to_str(b)
+    str.builder_drop(b)
+    out
+
+// Whether the text reads, by the reader `how` names: the whole text at
+// once, or fed in chunks of 64 bytes.
+fn reads(how: Str, text: Str) -> Bool
+    if how == "chunks"
+        var r = yamlread.reader(yamlsafe.standard())
+        let n = str.len(text)
+        var at = 0
+        while at < n
+            let end = if at + 64 < n
+                at + 64
+            else
+                n
+            let (next, _) = yamlread.feed_str(r, str.slice(text, at, end))
+            r = next
+            at = end
+        let finished = match yamlread.finish(r)
+            Ok(_)  => true
+            Err(_) => false
+        return finished
+    match yamlread.parse_stream(text, yamlsafe.standard())
+        Ok(_)  => true
+        Err(e) =>
+            println("  " + e.message())
+            false
+
+// The fastest of three reads of `text`, in microseconds, and whether
+// each read succeeded.
+fn timed(how: Str, text: Str) -> (Int, Bool) [io, time]
+    var best = 0 - 1
+    var ok = true
+    for _ in 0..3
+        let t0 = time.ticks_us()
+        if not reads(how, text)
+            ok = false
+        let took = time.ticks_us() - t0
+        if best < 0 or took < best
+            best = took
+    (best, ok)
+
+// The times of reading `kind` at n, 2n, 4n and 8n items.
+fn series(how: Str, kind: Str, n: Int) -> [Int] [io, time]
+    var times: [Int] = []
+    var size = n
+    for _ in 0..4
+        let (t, ok) = timed(how, document(kind, size))
+        test.assert(ok)
+        // A clock tick of one microsecond is the floor of a measurement.
+        list.push(times, (if t < 1 then 1 else t))
+        size = size * 2
+    times
+
+// Whether a series keeps to the bounds above.
+fn within(kind: Str, times: [Int]) -> Bool [io]
+    for i in 1..4
+        if times[i] > times[i - 1] * 6
+            println("  ${kind}: ${times[i - 1]} us then ${times[i]} us")
+            return false
+    if times[3] > times[0] * 24
+        println("  ${kind}: ${times[0]} us for n items, ${times[3]} us for 8n")
+        return false
+    true
+
+// Read `kind` at four sizes and hold the times to the bounds above.
+// The smallest size is doubled until its read takes 10 ms, so the
+// clock's resolution and the cost of starting a read are small beside
+// it.  A series that a burst of other work on the machine pushed past
+// the bounds is measured again, up to three times in all; a reader
+// that is not in proportion to the document fails every one.
+fn check_growth(how: Str, kind: Str) [io, time]
+    test.case("${kind}, read ${how}")
+    var n = base()
+    for _ in 0..4
+        let (t, _) = timed(how, document(kind, n))
+        if t >= 10000
+            break
+        n = n * 2
+    var kept = false
+    for _ in 0..3
+        if within(kind, series(how, kind, n))
+            kept = true
+            break
+    test.assert(kept)
+
+@test
+fn test_a_read_takes_time_in_proportion_to_the_document() [io, time]
+    for kind in ["block keys", "integer keys", "flow keys", "flow sequence", "block sequence",
+                 "anchors", "nested mappings", "quoted scalar", "folded scalar", "documents"]
+        check_growth("whole", kind)
+
+@test
+fn test_a_stream_fed_in_chunks_takes_time_in_proportion_to_it() [io, time]
+    for kind in ["block keys", "flow keys", "quoted scalar", "documents"]
+        check_growth("in chunks", kind)

@@ -47,13 +47,15 @@ fn test_every_refusal_has_a_message_and_its_position() [io]
                   BadBlockScalar(1, 2, "x"), DuplicateKey(1, 2, "k", 1), UnknownAnchor(1, 2, "a"),
                   UnsafeTag(1, 2, "!x"), BadTag(1, 2, "!x"), BadDirective(1, 2, "%X"),
                   TooDeep(1, 2, 3), AliasBudgetExceeded(1, 2, 3), AliasRepeatExceeded(1, 2, "a", 3),
-                  UnexpectedByte(1, 2, 255), ComplexKey(1, 2)]
+                  UnexpectedByte(1, 2, 255), ComplexKey(1, 2), TooLarge(1, 2, "size", 3)]
     test.case("each positioned refusal answers its line and column")
     for e in errors
         test.assert(yamlerror.line_of(e) == 1)
         test.assert(yamlerror.col_of(e) == 2)
         test.assert(str.len(e.message()) > 0)
     test.assert(str.contains(UnexpectedByte(1, 2, 255).message(), "0xFF"))
+    test.assert(TooLarge(1, 2, "size", 3).message() == "the size passes the limit of 3")
+    test.assert(yamlerror.is_safety_refusal(TooLarge(1, 2, "size", 3)))
 
     test.case("the ones with no position answer -1")
     let unplaced = [WrongKind("p", "int", "str"), NotEmittable("x"), Transport(IoBrokenPipe)]
@@ -153,15 +155,10 @@ fn test_scalars_in_every_style() [io]
     test.assert(str.starts_with(err_of("a: 'open"), "t:1:4: a quoted scalar"))
     let tight = YamlLimits { max_depth: 8, max_nodes: 100, max_alias_uses: 4, max_scalar_bytes: 3,
                              allowed_tags: [], allow_aliases: true, allow_complex_keys: false }
-    match yamlread.parse("\"abcdef\"", tight)
-        Err(UnterminatedQuote(_, _)) => test.assert(true)
-        _                            => test.fail("a quoted scalar past the bound is refused")
-    match yamlread.parse("abcdef", tight)
-        Err(BadBlockScalar(_, _, _)) => test.assert(true)
-        _                            => test.fail("a plain scalar past the bound is refused")
-    match yamlread.parse("|\n  abcdef\n", tight)
-        Err(BadBlockScalar(_, _, _)) => test.assert(true)
-        _                            => test.fail("a block scalar past the bound is refused")
+    for text in ["\"abcdef\"", "'abcdef'", "abcdef", "|\n  abcdef\n", "\"abcdef", "abcdef: 1"]
+        match yamlread.parse(text, tight)
+            Err(TooLarge(_, _, what, 3)) => test.assert(what == "length of a scalar in bytes")
+            _                            => test.fail("a scalar past the bound is refused")
 
     test.case("block scalars: chomping, indentation indicators, folding")
     test.assert(str_value("|-\n  a\n  b\n\n") == "a\nb")

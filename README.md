@@ -166,9 +166,17 @@ nothing for an absent key, which is the shape a default wants.
 10. **An anchor must be defined before it is used, and does not cross a
     document boundary.** An alias reaching backwards past a `---` is
     `UnknownAnchor`, the same as a typo.
-11. **A scalar is bounded in bytes.** The bound is what keeps a
-    document with one unclosed quote from accumulating the whole file
-    into one string before the parser notices.
+11. **A scalar, a collection and a stream are bounded, and a read takes
+    time in proportion to the stream.** `max_scalar_bytes` bounds one
+    scalar, which keeps a document with one unclosed quote from
+    accumulating the whole file into one string before the parser
+    notices. `max_items` bounds the entries of one mapping or sequence,
+    and `max_total_bytes` bounds the stream and a document's scalars
+    with its aliases expanded. Past one, the answer is `TooLarge`,
+    which names the quantity and the limit. A duplicate key is found in
+    one step, whatever the size of the mapping, and a stream fed in
+    small chunks costs what the whole stream costs. `docs/security.md`
+    lists every entry, its checks and the assessment.
 12. **A position points at the opening delimiter.**
     `UnterminatedFlow` reports the `[` or `{`, and `UnterminatedQuote`
     reports the quote. That is the byte a person has to go and fix.
@@ -264,6 +272,9 @@ novo test tests/yamlnode_tests.nv   #  9 tests: the tree and scalar resolution
 novo test tests/yamlsafe_tests.nv   #  9 tests: the policy and the budgets
 novo test tests/yamlcover_tests.nv  #  8 tests: the corners of the format
 novo test tests/edges_tests.nv      # 10 tests: escapes, schemas, byte handling, the writer's policies
+novo test tests/limits_tests.nv     #  8 tests: the size bounds, duplicate keys, malformed bytes
+novo test tests/growth_tests.nv     #  2 tests: time in proportion to the stream, whole and in chunks
+novo test tests/mutation_tests.nv   #  1 test: 3000 documents changed at random, from a fixed seed
 bash tests/coverage.sh              # line coverage over src/
 ```
 

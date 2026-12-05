@@ -125,6 +125,11 @@ pub enum YamlError
     // policy that refuses one.  `yamlsafe.with_complex_keys` allows
     // it.
     ComplexKey(line: Int, col: Int)
+    // The stream or a document passed one of the size bounds of the
+    // limits: `max_items` for one mapping or sequence, `max_total_bytes`
+    // for the stream or for a document's scalars once its aliases are
+    // expanded.  `what` names the quantity and `limit` the bound.
+    TooLarge(line: Int, col: Int, what: Str, limit: Int)
     // The stream underneath `yamlread.read_all` failed.  The host's
     // error, carried through unmodified: this package does not know
     // what a socket timing out means to the program that opened it.
@@ -181,6 +186,8 @@ impl Error for YamlError
                 "the tree cannot be written: " + why
             ComplexKey(_, _)                   =>
                 "a mapping key that is a collection"
+            TooLarge(_, _, what, limit)        =>
+                "the ${what} passes the limit of ${limit}"
             Transport(cause)                   =>
                 "the stream failed: " + cause.message()
 
@@ -226,8 +233,9 @@ pub fn render(e: YamlError, path: Str) -> Str
 
 // Whether this refusal is a safety refusal rather than a syntax one.
 //
-// True for `UnsafeTag` and the three budget arms; false for
-// everything else.  The distinction matters to a caller because the
+// True for `UnsafeTag` and the four budget arms, `TooDeep`,
+// `AliasBudgetExceeded`, `AliasRepeatExceeded` and `TooLarge`; false
+// for everything else.  The distinction matters to a caller because the
 // two want different handling: a syntax error is a file to go and fix,
 // and a safety refusal is an input that may be hostile — worth
 // logging, worth counting, and not worth retrying.  A caller that
@@ -247,6 +255,7 @@ pub fn is_safety_refusal(e: YamlError) -> Bool
         AliasBudgetExceeded(_, _, _)    => true
         AliasRepeatExceeded(_, _, _, _) => true
         TooDeep(_, _, _)                => true
+        TooLarge(_, _, _, _)            => true
         _                               => false
 
 // The line and the column of a refusal, or -1 and -1.
@@ -271,6 +280,7 @@ fn position(e: YamlError) -> (Int, Int)
         AliasRepeatExceeded(l, c, _, _)  => (l, c)
         UnexpectedByte(l, c, _)          => (l, c)
         ComplexKey(l, c)                 => (l, c)
+        TooLarge(l, c, _, _)             => (l, c)
         _                                => (-1, -1)
 
 fn hex2(b: Int) -> Str

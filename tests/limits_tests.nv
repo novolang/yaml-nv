@@ -1,0 +1,195 @@
+// limits_tests.nv — the size bounds of `YamlLimits` at their value and
+// one past it, duplicate keys of every kind, and documents that are cut
+// short, malformed or not UTF-8, each answered with an error value.
+//
+//     novo test tests/limits_tests.nv
+
+use std.test
+use std.str
+use std.bytes
+use yamlread
+use yamlsafe
+use yamlerror
+use yamlnode
+
+fn reads(r: Result<YamlValue, YamlError>) -> Bool
+    match r
+        Ok(_)  => true
+        Err(_) => false
+
+fn reads_all(r: Result<[YamlValue], YamlError>) -> Bool
+    match r
+        Ok(_)  => true
+        Err(_) => false
+
+// The quantity a `TooLarge` names, or "" for any other answer.
+fn too_large(r: Result<YamlValue, YamlError>) -> Str
+    match r
+        Err(TooLarge(_, _, what, _)) => what
+        _                            => ""
+
+fn too_large_all(r: Result<[YamlValue], YamlError>) -> Str
+    match r
+        Err(TooLarge(_, _, what, _)) => what
+        _                            => ""
+
+// Whether a read answered `DuplicateKey`.
+fn duplicate(r: Result<YamlValue, YamlError>) -> Bool
+    match r
+        Err(DuplicateKey(_, _, _, _)) => true
+        _                             => false
+
+// `n` copies of `s`.
+fn times(s: Str, n: Int) -> Str
+    let b = str.builder_new()
+    for _ in 0..n
+        str.builder_append(b, s)
+    let out = str.builder_to_str(b)
+    str.builder_drop(b)
+    out
+
+fn items() -> Str
+    "number of entries in one mapping or sequence"
+
+@test
+fn test_the_new_bounds_have_defaults_and_setters() [io]
+    let s = yamlsafe.standard()
+    test.assert(s.max_items == 1048576)
+    test.assert(s.max_total_bytes == 67108864)
+    let h = yamlsafe.hardened()
+    test.assert(h.max_items == 10000)
+    test.assert(h.max_total_bytes == 1048576)
+    test.assert(yamlsafe.with_max_items(s, 5).max_items == 5)
+    test.assert(yamlsafe.with_max_items(s, 5).max_total_bytes == 67108864)
+    test.assert(yamlsafe.with_max_total_bytes(s, 7).max_total_bytes == 7)
+    test.assert(yamlsafe.with_max_total_bytes(s, 7).max_items == 1048576)
+    test.case("the other setters keep them")
+    let small = yamlsafe.with_max_total_bytes(yamlsafe.with_max_items(s, 5), 7)
+    test.assert(yamlsafe.with_max_depth(small, 3).max_items == 5)
+    test.assert(yamlsafe.with_max_depth(small, 3).max_total_bytes == 7)
+    test.assert(yamlsafe.with_complex_keys(small, true).max_items == 5)
+
+@test
+fn test_a_collection_is_bounded_in_entries() [io]
+    let lim = yamlsafe.with_max_items(yamlsafe.standard(), 3)
+    for pair in [("a: 1\nb: 2\nc: 3\n", "a: 1\nb: 2\nc: 3\nd: 4\n"),
+                 ("- 1\n- 2\n- 3\n", "- 1\n- 2\n- 3\n- 4\n"),
+                 ("{a: 1, b: 2, c: 3}", "{a: 1, b: 2, c: 3, d: 4}"),
+                 ("[1, 2, 3]", "[1, 2, 3, 4]"),
+                 ("[a: 1, b: 2, c: 3]", "[a: 1, b: 2, c: 3, d: 4]")]
+        test.assert(reads(yamlread.parse(pair.0, lim)))
+        test.assert(too_large(yamlread.parse(pair.1, lim)) == items())
+    test.case("the position is where the reader met it")
+    match yamlread.parse("a: 1\nb: 2\nc: 3\nd: 4\n", lim)
+        Err(e) =>
+            test.assert(yamlerror.line_of(e) == 4)
+            test.assert(e.message() == "the number of entries in one mapping or sequence passes the limit of 3")
+            test.assert(yamlerror.is_safety_refusal(e))
+        Ok(_)  => test.fail("four keys pass a limit of three")
+
+@test
+fn test_the_stream_is_bounded_in_bytes() [io]
+    let lim = yamlsafe.with_max_total_bytes(yamlsafe.standard(), 8)
+    test.assert(reads(yamlread.parse("a: 12\n", lim)))
+    test.assert(too_large(yamlread.parse("abc: 1234\n", lim)) == "size of the stream in bytes")
+    test.assert(reads_all(yamlread.parse_bytes(bytes.from_str("a: 12\n"), lim)))
+    test.assert(too_large_all(yamlread.parse_bytes(bytes.from_str("abc: 1234\n"), lim)) ==
+                "size of the stream in bytes")
+    test.assert(too_large_all(yamlread.read_all(Buffer.from_str(times("a: 1\n", 5000)), lim)) ==
+                "size of the stream in bytes")
+    test.case("a reader fed in chunks stops at the bound")
+    var r = yamlread.reader(lim)
+    for _ in 0..10
+        let (next, _) = yamlread.feed_str(r, "a: 1\n")
+        r = next
+    match yamlread.error(r)
+        Some(TooLarge(_, _, what, 8)) => test.assert(what == "size of the stream in bytes")
+        _                             => test.fail("the stream passed its bound")
+
+@test
+fn test_aliases_count_their_bytes_where_they_are_used() [io]
+    let lim = yamlsafe.with_max_total_bytes(yamlsafe.standard(), 4096)
+    let word = times("x", 1000)
+    test.case("an anchor of a thousand bytes and two aliases of it are within 4096")
+    test.assert(reads(yamlread.parse("a: &w " + word + "\nb: [*w, *w]\n", lim)))
+    test.case("and four aliases of it are not")
+    test.assert(too_large(yamlread.parse("a: &w " + word + "\nb: [*w, *w, *w, *w]\n", lim)) ==
+                "size of the document's scalars with its aliases expanded, in bytes")
+    test.case("an anchored collection counts every scalar in it")
+    let doc = "a: &l [" + word + ", " + word + "]\nb: *l\nc: *l\n"
+    test.assert(too_large(yamlread.parse(doc, lim)) ==
+                "size of the document's scalars with its aliases expanded, in bytes")
+    test.case("the alias budget and the node budget still hold")
+    test.assert(refused_safely(yamlread.parse("a: &a [1, 2]\nb: &b [*a, *a]\nc: &c [*b, *b]\n" +
+                                              "d: &d [*c, *c]\ne: &e [*d, *d]\n",
+                                              yamlsafe.with_max_nodes(yamlsafe.standard(), 40))))
+
+fn refused_safely(r: Result<YamlValue, YamlError>) -> Bool
+    match r
+        Err(e) => yamlerror.is_safety_refusal(e)
+        Ok(_)  => false
+
+@test
+fn test_a_duplicate_key_is_refused_whatever_its_kind() [io]
+    let s = yamlsafe.standard()
+    for doc in ["a: 1\na: 2\n", "1: x\n1: y\n", "0x10: x\n16: y\n", "true: x\ntrue: y\n", "false: x\nfalse: y\n",
+                "~: x\nnull: y\n", ".nan: x\n.NaN: y\n", "0.0: x\n-0.0: y\n", "1.5: x\n1.50: y\n",
+                "'a': 1\n\"a\": 2\n", "{a: 1, a: 2}", "[{a: 1, b: 2, a: 3}]", "a: 1\n? a\n: 2\n"]
+        test.assert(duplicate(yamlread.parse(doc, s)))
+    test.case("keys that differ in kind are different keys")
+    for doc in ["1: x\n'1': y\n", "1: x\n1.0: y\n", "true: x\n'true': y\n", "null: x\n'': y\n",
+                "[a: 1, a: 2]"]
+        test.assert(reads(yamlread.parse(doc, s)))
+    test.case("a collection key, where the policy allows one")
+    let c = yamlsafe.with_complex_keys(s, true)
+    test.assert(duplicate(yamlread.parse("? [1, 2]\n: a\n? [1, 2]\n: b\n", c)))
+    test.assert(reads(yamlread.parse("? [1, 2]\n: a\n? [2, 1]\n: b\n[1, 2]: c\n", c)) == false)
+    test.assert(reads(yamlread.parse("? [1, 2]\n: a\n? [2, 1]\n: b\n", c)))
+
+@test
+fn test_integers_past_64_bits_are_strings() [io]
+    match yamlread.parse("a: 9223372036854775807\nb: 9223372036854775808\nc: 0x10000000000000000\n",
+                         yamlsafe.standard())
+        Ok(YamlMap(pairs)) =>
+            test.assert(yamlnode.kind_name(pairs[0].value) == "int")
+            test.assert(yamlnode.kind_name(pairs[1].value) == "str")
+            test.assert(yamlnode.kind_name(pairs[2].value) == "str")
+        _                  => test.fail("the document reads")
+    test.case("a merge key is an ordinary key")
+    match yamlread.parse("b: &b {x: 1}\nc:\n  <<: *b\n  y: 2\n", yamlsafe.standard())
+        Ok(YamlMap(pairs)) => test.assert(yamlnode.len(pairs[1].value) == 2)
+        _                  => test.fail("the document reads")
+
+@test
+fn test_bytes_that_are_not_utf8_or_hold_a_zero_are_refused() [io]
+    let s = yamlsafe.standard()
+    for b in [[0xFF], [0xC0, 0x80], [0xE0, 0x80, 0x80], [0xED, 0xA0, 0x80], [0xF0, 0x80, 0x80, 0x80],
+              [0xF4, 0x90, 0x80, 0x80], [0xE2, 0x82], [0x00]]
+        var raw: [u8] = [0x61, 0x3A, 0x20]
+        for x in b
+            list.push(raw, x)
+        list.push(raw, 0x0A)
+        test.assert(not reads_all(yamlread.parse_bytes(bytes.from_byte_list(raw), s)))
+    test.case("the shortest forms of the code points at the edges are read")
+    for b in [[0xE0, 0xA0, 0x80], [0xED, 0x9F, 0xBF], [0xF0, 0x90, 0x80, 0x80], [0xF4, 0x8F, 0xBF, 0xBF]]
+        var raw: [u8] = [0x61, 0x3A, 0x20]
+        for x in b
+            list.push(raw, x)
+        list.push(raw, 0x0A)
+        test.assert(reads_all(yamlread.parse_bytes(bytes.from_byte_list(raw), s)))
+    test.case("a sequence cut at the end of the stream")
+    test.assert(not reads_all(yamlread.parse_bytes(bytes.from_byte_list([0x61, 0x3A, 0x20, 0xE2, 0x82]), s)))
+
+@test
+fn test_a_document_cut_short_anywhere_is_answered() [io]
+    let doc = "%YAML 1.2\n--- !!map\nkey: &a \"v\\u00e9 \\x41\"\nlist:\n  - 'it''s'\n  - [1, 2.5, {q: ~}]\n" +
+              "fold: >-\n  one\n  two\nlit: |+\n  x\n\nref: *a\n? [c]\n: d\n...\n--- 2\n"
+    let c = yamlsafe.with_complex_keys(yamlsafe.standard(), true)
+    for i in 0..str.len(doc) + 1
+        let cut = str.slice(doc, 0, i)
+        match yamlread.parse_stream(cut, c)
+            Ok(_)  => test.assert(true)
+            Err(e) => test.assert(str.len(yamlerror.render(e, "f")) > 0)
+    test.case("each opening that is never closed")
+    for open in ["a: \"abc", "a: 'abc", "[1, 2", "{a: 1", "a: *missing", "? [a", "- \"\\u12"]
+        test.assert(not reads(yamlread.parse(open, c)))

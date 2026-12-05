@@ -67,15 +67,25 @@ pub struct YamlLimits
     // `false` in `standard()`: `? [a, b]` is legal YAML that almost
     // nothing downstream can represent, and a caller that does not
     // expect one should be told rather than handed a tree it cannot
-    // walk.
+    // walk.  A complex key is compared with the mapping's other
+    // complex keys one by one, so a mapping of `n` of them costs `n`
+    // squared comparisons; `max_items` bounds `n`.
     allow_complex_keys: Bool
+    // How many entries one mapping or one sequence may hold.  Exceeding
+    // it is `TooLarge`.
+    max_items: Int = 1048576
+    // How many bytes the stream may hold, and how many bytes of scalars
+    // one document may hold once its aliases are expanded.  Exceeding
+    // either is `TooLarge`.
+    max_total_bytes: Int = 67108864
 
 // The policy to use unless something specific is wanted: every
 // non-core tag refused, aliases honoured, complex keys refused, and
 // budgets sized for a document a person wrote.
 //
 // `max_depth` 64, `max_nodes` 1,000,000, `max_alias_uses` 1,000,
-// `max_scalar_bytes` 4,194,304.
+// `max_scalar_bytes` 4,194,304, `max_items` 1,048,576,
+// `max_total_bytes` 67,108,864.
 //
 // ```novo
 // use yamlsafe
@@ -88,7 +98,7 @@ pub struct YamlLimits
 pub fn standard() -> YamlLimits
     YamlLimits { max_depth: 64, max_nodes: 1000000, max_alias_uses: 1000,
                  max_scalar_bytes: 4194304, allowed_tags: [], allow_aliases: true,
-                 allow_complex_keys: false }
+                 allow_complex_keys: false, max_items: 1048576, max_total_bytes: 67108864 }
 
 // The policy for a document that arrived from somewhere you do not
 // control: no aliases at all, no complex keys, no tags, and budgets an
@@ -98,7 +108,8 @@ pub fn standard() -> YamlLimits
 // hostile document's cheapest attack is the one aliases enable, and a
 // program reading a webhook body has no legitimate use for a
 // backreference.  `max_nodes` 10,000, `max_depth` 16,
-// `max_scalar_bytes` 65,536.
+// `max_scalar_bytes` 65,536, `max_items` 10,000, `max_total_bytes`
+// 1,048,576.
 //
 // ```novo
 // use yamlsafe
@@ -108,7 +119,8 @@ pub fn standard() -> YamlLimits
 // ```
 pub fn hardened() -> YamlLimits
     YamlLimits { max_depth: 16, max_nodes: 10000, max_alias_uses: 0, max_scalar_bytes: 65536,
-                 allowed_tags: [], allow_aliases: false, allow_complex_keys: false }
+                 allowed_tags: [], allow_aliases: false, allow_complex_keys: false,
+                 max_items: 10000, max_total_bytes: 1048576 }
 
 // A policy with these tags added to the allowed list.
 //
@@ -139,7 +151,8 @@ pub fn allowing(p: YamlLimits, tags: [Str]) -> YamlLimits
     YamlLimits { max_depth: p.max_depth, max_nodes: p.max_nodes,
                  max_alias_uses: p.max_alias_uses, max_scalar_bytes: p.max_scalar_bytes,
                  allowed_tags: list.concat(p.allowed_tags, tags), allow_aliases: p.allow_aliases,
-                 allow_complex_keys: p.allow_complex_keys }
+                 allow_complex_keys: p.allow_complex_keys, max_items: p.max_items,
+                 max_total_bytes: p.max_total_bytes }
 
 // A policy with the node budget replaced.
 //
@@ -153,7 +166,8 @@ pub fn allowing(p: YamlLimits, tags: [Str]) -> YamlLimits
 pub fn with_max_nodes(p: YamlLimits, n: Int) -> YamlLimits
     YamlLimits { max_depth: p.max_depth, max_nodes: n, max_alias_uses: p.max_alias_uses,
                  max_scalar_bytes: p.max_scalar_bytes, allowed_tags: p.allowed_tags[:],
-                 allow_aliases: p.allow_aliases, allow_complex_keys: p.allow_complex_keys }
+                 allow_aliases: p.allow_aliases, allow_complex_keys: p.allow_complex_keys, max_items: p.max_items,
+                 max_total_bytes: p.max_total_bytes }
 
 // A policy with the nesting bound replaced.
 //
@@ -166,7 +180,8 @@ pub fn with_max_nodes(p: YamlLimits, n: Int) -> YamlLimits
 pub fn with_max_depth(p: YamlLimits, n: Int) -> YamlLimits
     YamlLimits { max_depth: n, max_nodes: p.max_nodes, max_alias_uses: p.max_alias_uses,
                  max_scalar_bytes: p.max_scalar_bytes, allowed_tags: p.allowed_tags[:],
-                 allow_aliases: p.allow_aliases, allow_complex_keys: p.allow_complex_keys }
+                 allow_aliases: p.allow_aliases, allow_complex_keys: p.allow_complex_keys, max_items: p.max_items,
+                 max_total_bytes: p.max_total_bytes }
 
 // A policy with the per-anchor expansion bound replaced.
 //
@@ -180,7 +195,8 @@ pub fn with_max_depth(p: YamlLimits, n: Int) -> YamlLimits
 pub fn with_max_alias_uses(p: YamlLimits, n: Int) -> YamlLimits
     YamlLimits { max_depth: p.max_depth, max_nodes: p.max_nodes, max_alias_uses: n,
                  max_scalar_bytes: p.max_scalar_bytes, allowed_tags: p.allowed_tags[:],
-                 allow_aliases: p.allow_aliases, allow_complex_keys: p.allow_complex_keys }
+                 allow_aliases: p.allow_aliases, allow_complex_keys: p.allow_complex_keys, max_items: p.max_items,
+                 max_total_bytes: p.max_total_bytes }
 
 // A policy with anchors and aliases turned on or off.
 //
@@ -195,7 +211,8 @@ pub fn with_aliases(p: YamlLimits, on: Bool) -> YamlLimits
     YamlLimits { max_depth: p.max_depth, max_nodes: p.max_nodes,
                  max_alias_uses: p.max_alias_uses, max_scalar_bytes: p.max_scalar_bytes,
                  allowed_tags: p.allowed_tags[:], allow_aliases: on,
-                 allow_complex_keys: p.allow_complex_keys }
+                 allow_complex_keys: p.allow_complex_keys, max_items: p.max_items,
+                 max_total_bytes: p.max_total_bytes }
 
 // A policy with collection keys allowed or refused.
 //
@@ -210,7 +227,41 @@ pub fn with_complex_keys(p: YamlLimits, on: Bool) -> YamlLimits
     YamlLimits { max_depth: p.max_depth, max_nodes: p.max_nodes,
                  max_alias_uses: p.max_alias_uses, max_scalar_bytes: p.max_scalar_bytes,
                  allowed_tags: p.allowed_tags[:], allow_aliases: p.allow_aliases,
-                 allow_complex_keys: on }
+                 allow_complex_keys: on, max_items: p.max_items, max_total_bytes: p.max_total_bytes }
+
+// A policy with the bound on the entries of one mapping or sequence
+// replaced.
+//
+// ```novo
+// use yamlsafe
+//
+// fn main() [io]
+//     let p = yamlsafe.with_max_items(yamlsafe.standard(), 100)
+//     println("${p.max_items}")                  // 100
+// ```
+pub fn with_max_items(p: YamlLimits, n: Int) -> YamlLimits
+    YamlLimits { max_depth: p.max_depth, max_nodes: p.max_nodes,
+                 max_alias_uses: p.max_alias_uses, max_scalar_bytes: p.max_scalar_bytes,
+                 allowed_tags: p.allowed_tags[:], allow_aliases: p.allow_aliases,
+                 allow_complex_keys: p.allow_complex_keys, max_items: n,
+                 max_total_bytes: p.max_total_bytes }
+
+// A policy with the bound on the bytes of the stream, and of a
+// document's scalars once its aliases are expanded, replaced.
+//
+// ```novo
+// use yamlsafe
+//
+// fn main() [io]
+//     let p = yamlsafe.with_max_total_bytes(yamlsafe.standard(), 65536)
+//     println("${p.max_total_bytes}")            // 65536
+// ```
+pub fn with_max_total_bytes(p: YamlLimits, n: Int) -> YamlLimits
+    YamlLimits { max_depth: p.max_depth, max_nodes: p.max_nodes,
+                 max_alias_uses: p.max_alias_uses, max_scalar_bytes: p.max_scalar_bytes,
+                 allowed_tags: p.allowed_tags[:], allow_aliases: p.allow_aliases,
+                 allow_complex_keys: p.allow_complex_keys, max_items: p.max_items,
+                 max_total_bytes: n }
 
 // Whether this policy would honour a tag, without parsing anything.
 //
